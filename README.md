@@ -287,7 +287,7 @@ void handler;
 
 ### WASM Upload Pipeline
 
-Hash, validate, and prepare a Soroban contract WASM before deploying:
+Hash, validate, and prepare a Soroban contract WASM before deploying. The manifest includes `wasmVersionValid`, `customSections`, `hasContractSpec`, `hasContractEnvMeta`, `hasContractMeta`, and `warnings` from the dependency-free WebAssembly section parser:
 
 <!-- example: wasm-pipeline -->
 ```typescript
