@@ -48,6 +48,14 @@ export {
   type FastifyRateLimiterOptions,
 } from "./adapters/fastify.js";
 
+// Horizon event handler Express adapter
+export {
+  expressHorizonHandler,
+  type ExpressRequest,
+  type ExpressResponse,
+  type ExpressNext,
+} from "./adapters/express.js";
+
 // Soroban transaction batcher
 export {
   TransactionBatcher,
