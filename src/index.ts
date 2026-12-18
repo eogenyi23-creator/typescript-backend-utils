@@ -84,7 +84,9 @@ export {
   processWasm,
   validateWasmPath,
   verifyWasmChunkIntegrity,
+  parseWasmSections,
   type WasmPipelineConfig,
   type WasmManifest,
   type WasmChunkRecord,
+  type WasmSectionParseResult,
 } from "./wasmPipeline.js";
