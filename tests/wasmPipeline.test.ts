@@ -2,7 +2,8 @@
  * Tests for the Soroban WASM upload pipeline.
  */
 
-import { writeFile, mkdir, rm, readdir, readFile } from "fs/promises";
+import { writeFile, mkdir, rm, readdir, readFile, symlink } from "fs/promises";
+import { existsSync } from "fs";
 import { join, resolve } from "path";
 import { createHash } from "crypto";
 import { tmpdir } from "os";
@@ -10,6 +11,7 @@ import {
   validateWasmPath,
   verifyWasmChunkIntegrity,
   processWasm,
+  parseWasmSections,
   WasmPipeline,
   WasmPipelineConfig,
   WasmChunkRecord,
@@ -20,6 +22,43 @@ import {
 // ---------------------------------------------------------------------------
 
 const WASM_MAGIC = Buffer.from([0x00, 0x61, 0x73, 0x6d]); // \0asm
+const WASM_VERSION = Buffer.from([0x01, 0x00, 0x00, 0x00]);
+
+// ---------------------------------------------------------------------------
+// WebAssembly binary helpers (for section parser tests)
+// ---------------------------------------------------------------------------
+
+/** Encodes a number as an unsigned LEB128 byte sequence. */
+function uLEB128(value: number): number[] {
+  const bytes: number[] = [];
+  do {
+    let byte = value & 0x7f;
+    value >>>= 7;
+    if (value !== 0) byte |= 0x80;
+    bytes.push(byte);
+  } while (value !== 0);
+  return bytes;
+}
+
+/** Encodes a UTF-8 string as a LEB128-prefixed byte vector. */
+function nameVec(name: string): number[] {
+  const encoded = Buffer.from(name, "utf8");
+  return [...uLEB128(encoded.length), ...encoded];
+}
+
+/**
+ * Builds a minimal valid WASM module with an optional list of custom section names.
+ * Custom sections carry only their name; the content is empty.
+ */
+function buildWasmModule(customSectionNames: string[] = []): Buffer {
+  const sections: number[] = [];
+  for (const name of customSectionNames) {
+    const payload = nameVec(name); // content is empty after the name
+    const section = [0x00, ...uLEB128(payload.length), ...payload];
+    sections.push(...section);
+  }
+  return Buffer.from([...WASM_MAGIC, ...WASM_VERSION, ...sections]);
+}
 
 // ---------------------------------------------------------------------------
 // Test fixtures
@@ -171,6 +210,16 @@ describe("processWasm", () => {
       const manifest = await processWasm("skip-magic.wasm", makeConfig({ validateMagic: false }));
       expect(manifest.wasmMagicValid).toBe(true); // skipped = treated as valid
     });
+
+    it("non-WASM file: wasmMagicValid is false but integrityVerified is true (chunks cover the file)", async () => {
+      // A plain text file has valid chunk coverage but no WASM magic bytes.
+      // This pins the documented distinction: wasmMagicValid tells you whether
+      // the file is WebAssembly; integrityVerified only says the byte ranges add up.
+      await createNonWasm("text-not-wasm.wasm");
+      const manifest = await processWasm("text-not-wasm.wasm", makeConfig());
+      expect(manifest.wasmMagicValid).toBe(false);
+      expect(manifest.integrityVerified).toBe(true);
+    });
   });
 
   describe("security: path traversal prevention", () => {
@@ -246,6 +295,193 @@ describe("WasmPipeline class", () => {
     it("throws for a non-existent file", async () => {
       const pipeline = new WasmPipeline({ sandboxDir: SANDBOX });
       await expect(pipeline.validate("does-not-exist.wasm")).rejects.toThrow(/not found/i);
+    });
+
+    it("throws when requireSorobanSections=true and the binary has no Soroban sections", async () => {
+      // A plain WASM binary without Soroban custom sections.
+      const plainWasm = buildWasmModule([]);
+      const plainPath = join(SANDBOX, "plain.wasm");
+      await writeFile(plainPath, plainWasm);
+      const pipeline = new WasmPipeline({ sandboxDir: SANDBOX, requireSorobanSections: true });
+      await expect(pipeline.validate("plain.wasm")).rejects.toThrow(/contractspecv0/i);
+    });
+
+    it("passes when requireSorobanSections=true and all three sections are present", async () => {
+      const sorobanWasm = buildWasmModule(["contractspecv0", "contractenvmetav0", "contractmetav0"]);
+      const sorobanPath = join(SANDBOX, "soroban-full.wasm");
+      await writeFile(sorobanPath, sorobanWasm);
+      const pipeline = new WasmPipeline({ sandboxDir: SANDBOX, requireSorobanSections: true });
+      await expect(pipeline.validate("soroban-full.wasm")).resolves.toBeUndefined();
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// parseWasmSections — unit tests with in-test byte arrays
+// ---------------------------------------------------------------------------
+
+describe("parseWasmSections", () => {
+  describe("valid module with Soroban sections", () => {
+    it("detects all three Soroban custom sections", () => {
+      const buf = buildWasmModule(["contractspecv0", "contractenvmetav0", "contractmetav0"]);
+      const result = parseWasmSections(buf);
+      expect(result.wasmVersionValid).toBe(true);
+      expect(result.customSections).toContain("contractspecv0");
+      expect(result.customSections).toContain("contractenvmetav0");
+      expect(result.customSections).toContain("contractmetav0");
+      // No missing-contractspecv0 warning since it is present.
+      expect(result.warnings.some((w) => w.includes("contractspecv0"))).toBe(false);
+    });
+
+    it("reports no warnings for a module with contractspecv0", () => {
+      const buf = buildWasmModule(["contractspecv0"]);
+      const result = parseWasmSections(buf);
+      expect(result.warnings).toHaveLength(0);
+    });
+  });
+
+  describe("valid module without Soroban sections", () => {
+    it("returns empty customSections for a minimal module with no custom sections", () => {
+      const buf = buildWasmModule([]);
+      const result = parseWasmSections(buf);
+      expect(result.wasmVersionValid).toBe(true);
+      expect(result.customSections).toHaveLength(0);
+    });
+
+    it("adds a warning when contractspecv0 is absent", () => {
+      const buf = buildWasmModule([]);
+      const result = parseWasmSections(buf);
+      expect(result.warnings.some((w) => w.includes("contractspecv0"))).toBe(true);
+    });
+  });
+
+  describe("empty module (8-byte header only)", () => {
+    it("parses an 8-byte header with no sections", () => {
+      const buf = Buffer.from([...WASM_MAGIC, ...WASM_VERSION]);
+      const result = parseWasmSections(buf);
+      expect(result.wasmVersionValid).toBe(true);
+      expect(result.customSections).toHaveLength(0);
+    });
+  });
+
+  describe("truncated LEB128", () => {
+    it("adds a warning for a truncated section size (never throws)", () => {
+      // Header + section id byte + truncated LEB128 (high bit set, no terminator).
+      const buf = Buffer.from([...WASM_MAGIC, ...WASM_VERSION, 0x01, 0x80 /* truncated LEB128 */]);
+      let result!: ReturnType<typeof parseWasmSections>;
+      expect(() => { result = parseWasmSections(buf); }).not.toThrow();
+      expect(result.warnings.some((w) => /truncated|malformed/i.test(w))).toBe(true);
+    });
+  });
+
+  describe("section size past end of file", () => {
+    it("adds a warning and does not throw when declared size exceeds buffer length", () => {
+      // Header + section id 0 + LEB128 size 0xFF (255 bytes) + empty buffer.
+      const buf = Buffer.from([...WASM_MAGIC, ...WASM_VERSION, 0x00, 0xff, 0x00]);
+      let result!: ReturnType<typeof parseWasmSections>;
+      expect(() => { result = parseWasmSections(buf); }).not.toThrow();
+      expect(result.warnings.some((w) => /size|remain/i.test(w))).toBe(true);
+    });
+  });
+
+  describe("buffer too short for header", () => {
+    it("returns wasmVersionValid=false with a warning for a 4-byte buffer", () => {
+      const buf = Buffer.from([0x00, 0x61, 0x73, 0x6d]);
+      const result = parseWasmSections(buf);
+      expect(result.wasmVersionValid).toBe(false);
+      expect(result.warnings.length).toBeGreaterThan(0);
+    });
+
+    it("returns wasmVersionValid=false with a warning for an empty buffer", () => {
+      const result = parseWasmSections(Buffer.alloc(0));
+      expect(result.wasmVersionValid).toBe(false);
+      expect(result.warnings.length).toBeGreaterThan(0);
+    });
+  });
+
+  describe("wrong magic bytes", () => {
+    it("returns wasmVersionValid=false for a non-WASM buffer", () => {
+      const buf = Buffer.from("not wasm at all");
+      const result = parseWasmSections(buf);
+      expect(result.wasmVersionValid).toBe(false);
+      expect(result.warnings.some((w) => /magic/i.test(w))).toBe(true);
+    });
+  });
+
+  describe("huge declared size", () => {
+    it("adds a warning and does not throw for a huge declared section size", () => {
+      // Section id 0, then LEB128 encoding of 0x7FFFFFFF (max 32-bit signed).
+      // Bytes: 0xFF 0xFF 0xFF 0xFF 0x07 encodes 2147483647.
+      const hugeLEB = [0xff, 0xff, 0xff, 0xff, 0x07];
+      const buf = Buffer.from([...WASM_MAGIC, ...WASM_VERSION, 0x00, ...hugeLEB]);
+      let result!: ReturnType<typeof parseWasmSections>;
+      expect(() => { result = parseWasmSections(buf); }).not.toThrow();
+      expect(result.warnings.length).toBeGreaterThan(0);
+    });
+  });
+
+  describe("fuzz-style: 200 seeded random buffers never throw", () => {
+    it("never throws on any random 0–512 byte buffer", () => {
+      // Simple LCG seeded PRNG for reproducibility.
+      let seed = 0xdeadbeef;
+      function nextByte(): number {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed & 0xff;
+      }
+
+      for (let i = 0; i < 200; i++) {
+        const size = nextByte() * 2; // 0–510 bytes
+        const buf = Buffer.alloc(size);
+        for (let j = 0; j < size; j++) buf[j] = nextByte();
+        expect(() => parseWasmSections(buf)).not.toThrow();
+      }
+    });
+  });
+
+  describe("processWasm section fields", () => {
+    it("populates hasContractSpec, hasContractEnvMeta, hasContractMeta in the manifest", async () => {
+      const sorobanWasm = buildWasmModule(["contractspecv0", "contractenvmetav0", "contractmetav0"]);
+      const sorobanPath = join(SANDBOX, "soroban-manifest.wasm");
+      await writeFile(sorobanPath, sorobanWasm);
+      const manifest = await processWasm("soroban-manifest.wasm", makeConfig());
+      expect(manifest.hasContractSpec).toBe(true);
+      expect(manifest.hasContractEnvMeta).toBe(true);
+      expect(manifest.hasContractMeta).toBe(true);
+      expect(manifest.customSections).toContain("contractspecv0");
+      expect(manifest.wasmVersionValid).toBe(true);
+    });
+
+    it("sets hasContractSpec=false and adds a warning for a plain WASM module", async () => {
+      const plainWasm = buildWasmModule([]);
+      const plainPath = join(SANDBOX, "plain-manifest.wasm");
+      await writeFile(plainPath, plainWasm);
+      const manifest = await processWasm("plain-manifest.wasm", makeConfig());
+      expect(manifest.hasContractSpec).toBe(false);
+      expect(manifest.warnings.some((w) => w.includes("contractspecv0"))).toBe(true);
+    });
+
+    // CI contract fixture test: when the kv-test WASM has been built by CI,
+    // hasContractSpec should be true.  Skip locally if the file is absent.
+    it("CI contract: kv-test WASM reports hasContractSpec=true (skipped when build tool is missing)", async () => {
+      const kvWasm = join(
+        __dirname,
+        "..",
+        "testnet",
+        "contract",
+        "kv-test",
+        "target",
+        "wasm32v1-none",
+        "release",
+        "kv_test.wasm"
+      );
+      if (!existsSync(kvWasm)) {
+        // Build tool absent; skip gracefully.
+        return;
+      }
+      const kvSandbox = join(kvWasm, "..", "..", "..", "..", "..");
+      const pipeline = new WasmPipeline({ sandboxDir: kvSandbox });
+      const manifest = await pipeline.process("target/wasm32v1-none/release/kv_test.wasm");
+      expect(manifest.hasContractSpec).toBe(true);
     });
   });
 });
