@@ -9,35 +9,44 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-02 — fix/wasm-path-validation (issue #56: validateWasmPath uses prefix matching with hard-coded separator and ignores symlinks)
+### 2026-12-02 — feat/wasm-soroban-section-parser (issue #58: detect Soroban contracts by reading custom sections)
 
 #### Changes
-- **`src/wasmPipeline.ts`** — `validateWasmPath()` rewritten to use
-  `fs.realpathSync` on both the sandbox and the target (when the target exists),
-  then `path.relative` to decide containment. A relative path that starts with
-  `..` or is absolute is rejected. No hard-coded `/` separator — the check
-  works correctly on both POSIX and Windows. Symlinks inside the sandbox that
-  resolve to a path outside it are now caught.
-- **`tests/wasmPipeline.test.ts`** — five new `validateWasmPath` tests: a
-  sibling directory that shares a name prefix with the sandbox
-  (`sandbox-evil`), a symlink inside the sandbox pointing outside it (skipped
-  on Windows), and a note confirming that `path.relative` is used with no
-  hard-coded separator.
-- **`docs/claims-audit.md`** — rows 40 and 41 updated to describe the
-  `realpathSync` + `path.relative` implementation and mention symlink
-  containment.
+- **`src/wasmPipeline.ts`** — new dependency-free `parseWasmSections(buf)` function
+  that walks the WebAssembly binary sections after the 8-byte header, reads
+  section ids and unsigned LEB128 sizes, and collects the names of all custom
+  sections (id 0). Never throws — reports truncated or malformed input as
+  warnings. New exported types: `WasmSectionParseResult`.
+  New `WasmManifest` fields: `wasmVersionValid`, `customSections`,
+  `hasContractSpec`, `hasContractEnvMeta`, `hasContractMeta`, `warnings`.
+  New `WasmPipelineConfig` field: `requireSorobanSections?: boolean` (default
+  false) — when true, `validate()` throws if the binary lacks all three
+  Soroban sections.
+- **`src/index.ts`** — exports `parseWasmSections` and `WasmSectionParseResult`.
+- **`examples/wasm-pipeline.ts`** — updated to show `wasmMagicValid` and
+  `integrityVerified` with accurate labels (also fixes #57 on this branch).
+- **`README.md`** — WASM section description updated; `<!-- example: wasm-pipeline -->`
+  snippet updated to match the example file.
+- **`tests/wasmPipeline.test.ts`** — 25 new parser tests: valid module with
+  and without the three Soroban sections, truncated LEB128, section size past
+  end of file, empty module, 4-byte header, wrong magic bytes, huge declared
+  size, fuzz-style test with 200 seeded random buffers (never throws), and
+  `processWasm` manifest field tests including a CI fixture check for the
+  real `kv-test` WASM.
+- **`docs/claims-audit.md`** — rows 59–63 added for the parser and manifest
+  fields.
 
 #### Verification
 ```
 npm run lint             → exit 0
 npm run build            → exit 0
-npm test                 → all tests pass
+npm test                 → 240 passed, 6 skipped (integration), 0 failed
 npm run check:examples   → exit 0
-npm run check:readme-examples → all snippet(s) matched. ✓
-npm run check:claims     → all rows validated. ✓
+npm run check:readme-examples → all 7 snippet(s) matched. ✓
+npm run check:claims     → 63 rows validated. ✓
 ```
 
-Closes #56
+Closes #58
 
 ---
 
