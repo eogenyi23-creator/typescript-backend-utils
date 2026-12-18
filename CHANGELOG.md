@@ -9,6 +9,48 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-02 — feat/horizon-express-adapter (issue #55: Express adapter and Node http receiver example)
+
+#### Changes
+- **`src/adapters/express.ts`** (new) — exports `expressHorizonHandler(handler)`
+  returning an Express-compatible `(req, res, next)` function. Reads the raw
+  body from `req.body` when it is a Buffer (the result of
+  `express.raw({ type: '*/*' })`); responds 400 when the body is not a Buffer;
+  passes unexpected errors to `next(err)`. No runtime Express dependency —
+  uses local structural interfaces.
+- **`src/index.ts`** — exports `expressHorizonHandler` and its types.
+- **`examples/horizon-event-handler.ts`** — updated to show
+  `expressHorizonHandler` with the required `express.raw()` mounting note.
+- **`examples/horizon-event-receiver.ts`** (new) — complete receiver using
+  only Node's `http` module: reads the raw body from the request stream,
+  calls `handler.middleware()` on the raw Buffer, listens on a configurable
+  port. Type-checks under `check:examples`.
+- **`README.md`** — Horizon Event Handler section updated with
+  `expressHorizonHandler` usage and a reference to the new Node http receiver
+  example; `<!-- example: horizon-event-handler -->` snippet updated to match
+  the example file; Repository Structure table updated.
+- **`tests/adapters/express.test.ts`** (new) — 8 tests with fake req/res:
+  valid signature (202), tampered body (401), missing signature (401),
+  non-Buffer body (400, three cases), and handler throwing (next called).
+- **`tests/adapters/expressHttpReceiver.test.ts`** (new) — starts the Node
+  http receiver on an ephemeral port and uses `fetch` to post a signed event
+  (202), a tampered event (401), and a wrong-path request (404).
+- **`docs/claims-audit.md`** — rows 64–67 added.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → 234 passed, 6 skipped (integration), 0 failed
+npm run check:examples   → exit 0
+npm run check:readme-examples → all 7 snippet(s) matched. ✓
+npm run check:claims     → 62 rows validated. ✓
+```
+
+Closes #55
+
+---
+
 ### 2026-12-01 — feat/rpc-fastify-adapter (issue #42: Fastify preHandler adapter)
 
 #### Changes

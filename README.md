@@ -266,11 +266,16 @@ Verify and deduplicate HMAC-signed HTTP callbacks that deliver Horizon event dat
 The handler checks the `x-stellar-signature` header (HMAC-SHA256), rejects payloads
 older than `maxAgeSeconds` (default 300 s), and deduplicates by event ID.
 Horizon itself does not send webhooks; this handler is for use with a relay service
-that you operate or choose:
+that you operate or choose.
+
+For Express, use `expressHorizonHandler` from `src/adapters/express.ts`, which reads
+the raw body from `req.body` (requires `express.raw({ type: '*/*' })`) and passes
+unexpected errors to `next(err)`. For a plain Node `http` server, see
+`examples/horizon-event-receiver.ts`:
 
 <!-- example: horizon-event-handler -->
 ```typescript
-import { HorizonEventHandler } from 'soroban-ts-sdk';
+import { HorizonEventHandler, expressHorizonHandler } from 'soroban-ts-sdk';
 
 const handler = HorizonEventHandler.create({
   secret: process.env['HORIZON_WEBHOOK_SECRET'] ?? 'dev-secret',
@@ -281,7 +286,10 @@ const handler = HorizonEventHandler.create({
   },
 });
 
-// app.post('/horizon/events', handler.middleware());
+// Use expressHorizonHandler for Express — it reads the raw body from req.body
+// (set by express.raw({ type: '*/*' })) and passes errors to next(err).
+// app.use('/horizon/events', express.raw({ type: '*/*' }));
+// app.post('/horizon/events', expressHorizonHandler(handler));
 void handler;
 ```
 
@@ -313,7 +321,8 @@ typescript-backend-utils/
 │   ├── wasmPipeline.ts         # WASM streaming hash + validation pipeline
 │   ├── adapters/
 │   │   ├── hono.ts             # Hono middleware adapter for RpcRateLimiter
-│   │   └── fastify.ts          # Fastify preHandler adapter for RpcRateLimiter
+│   │   ├── fastify.ts          # Fastify preHandler adapter for RpcRateLimiter
+│   │   └── express.ts          # Express (req, res, next) adapter for HorizonEventHandler
 │   └── index.ts                # Barrel export
 ├── examples/
 │   ├── contract-cache.ts
@@ -322,6 +331,7 @@ typescript-backend-utils/
 │   ├── fastify-adapter.ts
 │   ├── transaction-batcher.ts
 │   ├── horizon-event-handler.ts
+│   ├── horizon-event-receiver.ts  # Complete Node http receiver example
 │   └── wasm-pipeline.ts
 ├── tests/
 │   ├── contractCache.test.ts
