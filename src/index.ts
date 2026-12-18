@@ -32,6 +32,22 @@ export {
   type NextFunction,
 } from "./rpcRateLimiter.js";
 
+// Rate limiter framework adapters
+export {
+  honoRateLimiter,
+  type HonoContext,
+  type HonoResponse,
+  type HonoNext,
+  type HonoRateLimiterOptions,
+} from "./adapters/hono.js";
+
+export {
+  fastifyRateLimiter,
+  type FastifyRequest,
+  type FastifyReply,
+  type FastifyRateLimiterOptions,
+} from "./adapters/fastify.js";
+
 // Soroban transaction batcher
 export {
   TransactionBatcher,

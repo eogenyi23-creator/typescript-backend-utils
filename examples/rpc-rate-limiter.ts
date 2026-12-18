@@ -10,3 +10,16 @@ const limiter = RpcRateLimiter.create('soroban-rpc', redis, 'public', {
 
 // app.use('/rpc', limiter.middleware());
 void limiter;
+
+// Non-Express usage: job queues, gRPC handlers, WebSocket gates.
+// check() shares the same bucket as middleware() for the same identifier.
+async function handleJobQueueMessage(userId: string): Promise<void> {
+  const result = await limiter.check(userId);
+  if (!result.allowed) {
+    console.warn(`Rate limited — retry in ${result.retryAfter}s`);
+    return;
+  }
+  console.log(`Allowed — ${result.remaining} tokens remaining`);
+}
+
+void handleJobQueueMessage('user-abc');
