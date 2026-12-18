@@ -16,8 +16,11 @@
  * - Token bucket with lazy replenishment (atomic Lua script in Redis)
  * - Two built-in tiers: 'public' (60 req/min) and 'authenticated' (300 req/min)
  * - Custom tier support for any endpoint
- * - Fails open on Redis outages to prevent crashes
- * - Framework-agnostic middleware interface (Express / Hono / Fastify)
+ * - Fails open on Redis outages to prevent crashes (configurable via failOpen)
+ * - onError hook for observability on Redis failures
+ * - check(identifier) for non-Express callers (job queues, gRPC, WebSocket)
+ * - Framework-agnostic middleware interface (Express)
+ * - Adapters: Hono (src/adapters/hono.ts), Fastify (src/adapters/fastify.ts)
  * - `trustProxy` option to safely honour X-Forwarded-For from a trusted upstream
  */
 
@@ -133,6 +136,23 @@ export interface RpcRateLimiterOptions {
    * Default: false (uses req.ip / req.socket.remoteAddress only)
    */
   trustProxy?: boolean;
+
+  /**
+   * Called instead of `console.error` when a Redis error occurs.
+   * Receives the error and a context object with `endpoint` and `identifier`.
+   * Any error thrown by `onError` is swallowed so it cannot break the request path.
+   *
+   * Default: undefined (falls back to console.error)
+   */
+  onError?: (err: unknown, ctx: { endpoint: string; identifier: string }) => void;
+
+  /**
+   * When false, a Redis error causes the middleware to respond 503 with a JSON
+   * body and `Retry-After: 1` instead of calling `next()`.
+   *
+   * Default: true (fail open — allow requests through when Redis is unreachable)
+   */
+  failOpen?: boolean;
 }
 
 /**
@@ -152,13 +172,43 @@ function resolveIdentifier(req: RpcRequest, trustProxy: boolean): string {
 }
 
 /**
+ * Executes the token-bucket Lua script against Redis and returns a RateLimitResult.
+ * This is the shared internal core used by both middleware() and check().
+ *
+ * Bucket key format: rl:<endpoint>:<tier>:<identifier>
+ */
+async function runTokenBucket(
+  redis: Redis,
+  bucketKey: string,
+  config: RpcRateLimiterConfig
+): Promise<RateLimitResult> {
+  const nowMs = Date.now();
+  const result = (await redis.eval(
+    TOKEN_BUCKET_LUA,
+    1,
+    bucketKey,
+    String(config.maxTokens),
+    String(config.refillRate),
+    String(nowMs),
+    String(config.windowSeconds)
+  )) as [number, number, number];
+
+  const [allowed, remaining, retryAfter] = result;
+  return {
+    allowed: allowed === 1,
+    remaining,
+    retryAfter,
+  };
+}
+
+/**
  * Creates an RPC rate limiter for the given tier and endpoint name.
  *
  * @param endpoint  - Logical name for the endpoint (e.g. 'soroban-rpc', 'horizon')
  * @param tier      - 'public' or 'authenticated' (or supply a custom config)
  * @param redis     - ioredis client instance
  * @param config    - Optional custom rate limit config (overrides tier defaults)
- * @param options   - Additional options (e.g. trustProxy)
+ * @param options   - Additional options (e.g. trustProxy, onError, failOpen)
  */
 export function createRpcRateLimiter(
   endpoint: string,
@@ -170,24 +220,14 @@ export function createRpcRateLimiter(
   const baseConfig = TIER_CONFIGS[tier];
   const resolvedConfig: RpcRateLimiterConfig = { ...baseConfig, ...config };
   const trustProxy = options.trustProxy ?? false;
+  const failOpen = options.failOpen ?? true;
 
   return async (req: RpcRequest, res: RpcResponse, next: NextFunction): Promise<void> => {
     const identifier = resolveIdentifier(req, trustProxy);
     const bucketKey = `rl:${endpoint}:${tier}:${identifier}`;
 
     try {
-      const nowMs = Date.now();
-      const result = (await redis.eval(
-        TOKEN_BUCKET_LUA,
-        1,
-        bucketKey,
-        String(resolvedConfig.maxTokens),
-        String(resolvedConfig.refillRate),
-        String(nowMs),
-        String(resolvedConfig.windowSeconds)
-      )) as [number, number, number];
-
-      const [allowed, remaining, retryAfter] = result;
+      const { allowed, remaining, retryAfter } = await runTokenBucket(redis, bucketKey, resolvedConfig);
 
       res.setHeader("X-RateLimit-Limit", resolvedConfig.maxTokens);
       res.setHeader("X-RateLimit-Remaining", remaining);
@@ -207,8 +247,30 @@ export function createRpcRateLimiter(
 
       await next();
     } catch (err) {
+      // Notify the caller about the error
+      if (options.onError) {
+        try {
+          options.onError(err, { endpoint, identifier });
+        } catch {
+          // swallow errors thrown by onError
+        }
+      } else {
+        console.error(`[RpcRateLimiter:${endpoint}] Redis error, failing open:`, err);
+      }
+
+      if (!failOpen) {
+        res.setHeader("Retry-After", 1);
+        res.status(503).end(
+          JSON.stringify({
+            error: "Service Unavailable",
+            retryAfter: 1,
+            message: `Rate limiter unavailable for ${endpoint}. Retry in 1s.`,
+          })
+        );
+        return;
+      }
+
       // Fail-open: allow the request through if Redis is unreachable
-      console.error(`[RpcRateLimiter:${endpoint}] Redis error, failing open:`, err);
       await next();
     }
   };
@@ -225,11 +287,32 @@ export function createRpcRateLimiter(
  * // Direct exposure (no proxy):
  * const limiter = RpcRateLimiter.create('soroban-rpc', redis);
  * app.use('/rpc', limiter.middleware());
+ *
+ * // Non-Express usage (job queues, gRPC, WebSocket):
+ * const result = await limiter.check('user-123');
+ * if (!result.allowed) { ... }
  */
 export class RpcRateLimiter {
+  private readonly endpoint: string;
+  private readonly tier: "public" | "authenticated";
+  private readonly redis: Redis;
+  private readonly resolvedConfig: RpcRateLimiterConfig;
   private readonly handler: ReturnType<typeof createRpcRateLimiter>;
+  private readonly options: RpcRateLimiterOptions;
 
-  private constructor(handler: ReturnType<typeof createRpcRateLimiter>) {
+  private constructor(
+    endpoint: string,
+    tier: "public" | "authenticated",
+    redis: Redis,
+    resolvedConfig: RpcRateLimiterConfig,
+    options: RpcRateLimiterOptions,
+    handler: ReturnType<typeof createRpcRateLimiter>
+  ) {
+    this.endpoint = endpoint;
+    this.tier = tier;
+    this.redis = redis;
+    this.resolvedConfig = resolvedConfig;
+    this.options = options;
     this.handler = handler;
   }
 
@@ -240,7 +323,44 @@ export class RpcRateLimiter {
     config?: Partial<RpcRateLimiterConfig>,
     options?: RpcRateLimiterOptions
   ): RpcRateLimiter {
-    return new RpcRateLimiter(createRpcRateLimiter(endpoint, tier, redis, config, options));
+    const baseConfig = TIER_CONFIGS[tier];
+    const resolvedConfig: RpcRateLimiterConfig = { ...baseConfig, ...config };
+    const opts = options ?? {};
+    const handler = createRpcRateLimiter(endpoint, tier, redis, config, opts);
+    return new RpcRateLimiter(endpoint, tier, redis, resolvedConfig, opts, handler);
+  }
+
+  /**
+   * Check the rate limit for a given identifier without an HTTP request/response.
+   *
+   * Uses the same bucket key format as middleware: `rl:<endpoint>:<tier>:<identifier>`,
+   * so both share state.
+   *
+   * On a Redis error, resolves with a fail-open result:
+   *   `{ allowed: true, remaining: maxTokens, retryAfter: 0 }`
+   *
+   * @param identifier - Arbitrary string identifying the caller (IP, user ID, etc.)
+   */
+  async check(identifier: string): Promise<RateLimitResult> {
+    const bucketKey = `rl:${this.endpoint}:${this.tier}:${identifier}`;
+
+    try {
+      return await runTokenBucket(this.redis, bucketKey, this.resolvedConfig);
+    } catch (err) {
+      if (this.options.onError) {
+        try {
+          this.options.onError(err, { endpoint: this.endpoint, identifier });
+        } catch {
+          // swallow errors thrown by onError
+        }
+      }
+      // Fail-open: return a permissive result when Redis is unreachable
+      return {
+        allowed: true,
+        remaining: this.resolvedConfig.maxTokens,
+        retryAfter: 0,
+      };
+    }
   }
 
   middleware(): (req: RpcRequest, res: RpcResponse, next: NextFunction) => Promise<void> {

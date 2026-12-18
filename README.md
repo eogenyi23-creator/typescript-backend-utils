@@ -162,6 +162,71 @@ const limiter = RpcRateLimiter.create('soroban-rpc', redis, 'public', {
 
 // app.use('/rpc', limiter.middleware());
 void limiter;
+
+// Non-Express usage: job queues, gRPC handlers, WebSocket gates.
+// check() shares the same bucket as middleware() for the same identifier.
+async function handleJobQueueMessage(userId: string): Promise<void> {
+  const result = await limiter.check(userId);
+  if (!result.allowed) {
+    console.warn(`Rate limited — retry in ${result.retryAfter}s`);
+    return;
+  }
+  console.log(`Allowed — ${result.remaining} tokens remaining`);
+}
+
+void handleJobQueueMessage('user-abc');
+```
+
+**Framework adapters** are available for Hono and Fastify. Both call `limiter.check()` internally and share buckets with the Express middleware.
+
+Hono adapter (`src/adapters/hono.ts`):
+
+<!-- example: hono-adapter -->
+```typescript
+import { RpcRateLimiter, honoRateLimiter } from 'soroban-ts-sdk';
+import { Redis } from 'ioredis';
+
+const redis = new Redis();
+const limiter = RpcRateLimiter.create('soroban-rpc', redis, 'public');
+
+// Mount as Hono middleware.
+// `identify` is required — the client address varies by runtime (Node, Bun, Workers).
+const middleware = honoRateLimiter(limiter, {
+  identify: (c) => {
+    // Cast to any since we have no Hono type dependency.
+    // In practice: (c as HonoContext).req.header('x-forwarded-for') ?? c.env?.cf?.ip ?? 'unknown'
+    return (c as unknown as { req: { header: (n: string) => string | undefined } }).req.header('x-forwarded-for') ?? 'unknown';
+  },
+});
+
+// app.use('/rpc/*', middleware);
+void middleware;
+```
+
+Fastify adapter (`src/adapters/fastify.ts`):
+
+<!-- example: fastify-adapter -->
+```typescript
+import { RpcRateLimiter, fastifyRateLimiter } from 'soroban-ts-sdk';
+import { Redis } from 'ioredis';
+
+const redis = new Redis();
+const limiter = RpcRateLimiter.create('soroban-rpc', redis, 'public');
+
+// Use as a Fastify preHandler.
+// Default identify uses request.ip (Fastify resolves this via its own trustProxy config).
+const preHandler = fastifyRateLimiter(limiter);
+
+// server.addHook('preHandler', preHandler);
+void preHandler;
+
+// With a custom identifier (e.g. authenticated user ID):
+const preHandlerWithUser = fastifyRateLimiter(limiter, {
+  identify: (req) => `user:${req.ip}`,
+});
+
+// server.get('/rpc', { preHandler: preHandlerWithUser }, async () => ({ ok: true }));
+void preHandlerWithUser;
 ```
 
 ### Transaction Batcher
@@ -246,10 +311,15 @@ typescript-backend-utils/
 │   ├── transactionBatcher.ts   # Concurrent transaction submission + retry
 │   ├── horizonEventHandler.ts  # HMAC-verified Horizon event callback handler
 │   ├── wasmPipeline.ts         # WASM streaming hash + validation pipeline
+│   ├── adapters/
+│   │   ├── hono.ts             # Hono middleware adapter for RpcRateLimiter
+│   │   └── fastify.ts          # Fastify preHandler adapter for RpcRateLimiter
 │   └── index.ts                # Barrel export
 ├── examples/
 │   ├── contract-cache.ts
 │   ├── rpc-rate-limiter.ts
+│   ├── hono-adapter.ts
+│   ├── fastify-adapter.ts
 │   ├── transaction-batcher.ts
 │   ├── horizon-event-handler.ts
 │   └── wasm-pipeline.ts
@@ -259,6 +329,9 @@ typescript-backend-utils/
 │   ├── transactionBatcher.test.ts
 │   ├── horizonEventHandler.test.ts
 │   ├── wasmPipeline.test.ts
+│   ├── adapters/
+│   │   ├── hono.test.ts
+│   │   └── fastify.test.ts
 │   └── integration/
 │       └── redis.test.ts       # Requires REDIS_URL; skipped otherwise
 ├── docs/

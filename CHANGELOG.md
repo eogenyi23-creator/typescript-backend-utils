@@ -9,6 +9,155 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-01 — feat/rpc-fastify-adapter (issue #42: Fastify preHandler adapter)
+
+#### Changes
+- **`src/adapters/fastify.ts`** (new) — exports `fastifyRateLimiter(limiter, { identify? })`,
+  returning an async Fastify preHandler-style function. Default `identify` is
+  `(req) => req.ip`. On rejection the adapter sets `X-RateLimit-Retry-After`,
+  replies 429 with a JSON body and returns the reply. No `fastify` package
+  dependency — uses a small local structural interface for the parts of
+  request/reply touched.
+- **`src/index.ts`** — exports `fastifyRateLimiter` and its types.
+- **`tests/adapters/fastify.test.ts`** (new) — 6 tests: allowed request (void
+  return, headers), rejected request (status 429, body, Retry-After header),
+  default `request.ip` identifier, custom `identify`, and `identify` throwing.
+- **`examples/fastify-adapter.ts`** (new) — type-checks under `npm run check:examples`.
+- **`README.md`** — Fastify adapter example added with `<!-- example: fastify-adapter -->` marker.
+- **`docs/claims-audit.md`** — rows 56–58 added.
+- **`SECURITY.md`** — adapter list updated.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → 229 passed, 0 failed
+npm run check:examples   → exit 0
+npm run check:readme-examples → all 7 snippet(s) matched. ✓
+npm run check:claims     → 58 rows validated. ✓
+```
+
+#### Limits
+No runtime Fastify dependency; adapter typed structurally. No plugin
+registration helper; no trustProxy logic (Fastify has its own).
+
+Closes #42
+
+---
+
+### 2026-12-01 — feat/rpc-hono-adapter (issue #41: Hono middleware adapter)
+
+#### Changes
+- **`src/adapters/hono.ts`** (new) — exports `honoRateLimiter(limiter, { identify })`.
+  `identify` is a required `(c) => string` callback — no default because the
+  client address differs between Node, Bun and Cloudflare Workers. Calls
+  `limiter.check()`; on rejection returns a 429 JSON response with the same
+  `X-RateLimit-*` headers as the Express middleware; otherwise sets
+  `X-RateLimit-Remaining` and calls `next()`. No `hono` package dependency.
+- **`src/index.ts`** — exports `honoRateLimiter` and its types.
+- **`tests/adapters/hono.test.ts`** (new) — 4 tests: allowed request (next called,
+  headers), rejected request (status 429, body), `X-RateLimit-Retry-After` on
+  429, and `identify` throwing.
+- **`examples/hono-adapter.ts`** (new) — type-checks under `npm run check:examples`.
+- **`README.md`** — Hono adapter example added with `<!-- example: hono-adapter -->` marker.
+- **`docs/claims-audit.md`** — rows 54–55 added.
+- **`SECURITY.md`** — adapter list updated.
+- **`src/rpcRateLimiter.ts`** header comment updated to list Hono and Fastify adapters.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → 229 passed, 0 failed
+npm run check:examples   → exit 0
+npm run check:readme-examples → all 7 snippet(s) matched. ✓
+npm run check:claims     → 58 rows validated. ✓
+```
+
+#### Limits
+No runtime Hono dependency; adapter typed structurally. No runtime-specific
+IP detection (by design — `identify` is required for this reason).
+
+Closes #41
+
+---
+
+### 2026-12-01 — feat/rpc-check-method (issue #40: RpcRateLimiter.check(identifier))
+
+#### Changes
+- **`src/rpcRateLimiter.ts`** — refactored the Redis Lua call into a shared
+  internal function `runTokenBucket(redis, bucketKey, config)`. Both the
+  middleware handler and the new `check()` method call it.
+  `RpcRateLimiter.check(identifier: string): Promise<RateLimitResult>` added —
+  uses the same `rl:<endpoint>:<tier>:<identifier>` bucket key format as the
+  middleware so both share state. On Redis error resolves with
+  `{ allowed: true, remaining: maxTokens, retryAfter: 0 }`. `RpcRateLimiter`
+  constructor updated to store the resolved config and options so `check()` can
+  access them without duplicating setup.
+- **`tests/rpcRateLimiter.test.ts`** — 7 new tests for `check()`: fresh bucket
+  returns allowed, exhausted bucket returns denied, `check()` and `middleware()`
+  share the same bucket, `remaining`/`retryAfter` match middleware headers for
+  the same call sequence, fail-open on Redis error, and `onError` called on
+  Redis error.
+- **`examples/rpc-rate-limiter.ts`** — added non-Express `check()` example.
+- **`README.md`** — `check()` usage added to the RPC Rate Limiter section.
+- **`docs/claims-audit.md`** — rows 51–53 added.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → 229 passed, 0 failed
+npm run check:examples   → exit 0
+npm run check:readme-examples → all 7 snippet(s) matched. ✓
+npm run check:claims     → 58 rows validated. ✓
+```
+
+#### Limits
+Middleware behaviour and all existing headers unchanged.
+
+Closes #40
+
+---
+
+### 2026-12-01 — feat/rpc-on-error-fail-open (issue #39: onError hook and failOpen:false)
+
+#### Changes
+- **`src/rpcRateLimiter.ts`** — two new optional fields on `RpcRateLimiterOptions`:
+  - `onError?: (err: unknown, ctx: { endpoint: string; identifier: string }) => void`
+    — called instead of `console.error` when set; errors thrown by `onError` are
+    swallowed.
+  - `failOpen?: boolean` (default `true`) — when `false`, a Redis error causes the
+    middleware to respond 503 with a JSON body and `Retry-After: 1` instead of
+    calling `next()`.
+- **`tests/rpcRateLimiter.test.ts`** — 5 new tests: `onError` receives error and
+  context, `onError` throwing does not break the request path, `failOpen: false`
+  returns 503, `failOpen: false` sets `Retry-After: 1`, `onError` called before
+  503 when `failOpen: false`.
+- **`README.md`** — `check()` example in the RPC section makes the fail-open
+  behaviour visible in context.
+- **`SECURITY.md`** — `rpcRateLimiter` section updated: explains `failOpen: false`
+  trade-off and `onError` usage.
+- **`docs/claims-audit.md`** — rows 47–50 added; row 19 updated.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → 229 passed, 0 failed
+npm run check:examples   → exit 0
+npm run check:readme-examples → all 7 snippet(s) matched. ✓
+npm run check:claims     → 58 rows validated. ✓
+```
+
+#### Limits
+Default behaviour (log, fail open) unchanged; all existing tests pass.
+No retries, no circuit breaker.
+
+Closes #39
+
+---
+
 ### 2026-11-27 — docs/testnet-evidence (Task 4: changelog record of the recorded testnet run)
 
 #### Changes
