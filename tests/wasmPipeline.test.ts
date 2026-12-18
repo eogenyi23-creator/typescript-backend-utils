@@ -171,6 +171,16 @@ describe("processWasm", () => {
       const manifest = await processWasm("skip-magic.wasm", makeConfig({ validateMagic: false }));
       expect(manifest.wasmMagicValid).toBe(true); // skipped = treated as valid
     });
+
+    it("non-WASM file: wasmMagicValid is false but integrityVerified is true (chunks cover the file)", async () => {
+      // A plain text file has valid chunk coverage but no WASM magic bytes.
+      // This pins the documented distinction: wasmMagicValid tells you whether
+      // the file is WebAssembly; integrityVerified only says the byte ranges add up.
+      await createNonWasm("text-not-wasm.wasm");
+      const manifest = await processWasm("text-not-wasm.wasm", makeConfig());
+      expect(manifest.wasmMagicValid).toBe(false);
+      expect(manifest.integrityVerified).toBe(true);
+    });
   });
 
   describe("security: path traversal prevention", () => {

@@ -9,6 +9,33 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-02 — fix/wasm-example-labels (issue #57: README/example prints "Valid" from integrityVerified, which does not check WASM validity)
+
+#### Changes
+- **`examples/wasm-pipeline.ts`** — replaced `console.log('Valid: ', result.integrityVerified)`
+  with separate lines for `Magic bytes OK: result.wasmMagicValid` and
+  `Chunks cover file: result.integrityVerified`, plus a comment explaining
+  the difference.
+- **`README.md`** — the `<!-- example: wasm-pipeline -->` snippet updated to
+  match the example file exactly.
+- **`tests/wasmPipeline.test.ts`** — new test: "non-WASM file: wasmMagicValid
+  is false but integrityVerified is true" asserts the distinction with a plain
+  text file, pinning the documented behaviour.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched. ✓
+npm run check:claims     → all rows validated. ✓
+```
+
+Closes #57
+
+---
+
 ### 2026-12-01 — feat/rpc-fastify-adapter (issue #42: Fastify preHandler adapter)
 
 #### Changes
