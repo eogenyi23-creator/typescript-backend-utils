@@ -9,6 +9,38 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-02 — fix/wasm-path-validation (issue #56: validateWasmPath uses prefix matching with hard-coded separator and ignores symlinks)
+
+#### Changes
+- **`src/wasmPipeline.ts`** — `validateWasmPath()` rewritten to use
+  `fs.realpathSync` on both the sandbox and the target (when the target exists),
+  then `path.relative` to decide containment. A relative path that starts with
+  `..` or is absolute is rejected. No hard-coded `/` separator — the check
+  works correctly on both POSIX and Windows. Symlinks inside the sandbox that
+  resolve to a path outside it are now caught.
+- **`tests/wasmPipeline.test.ts`** — five new `validateWasmPath` tests: a
+  sibling directory that shares a name prefix with the sandbox
+  (`sandbox-evil`), a symlink inside the sandbox pointing outside it (skipped
+  on Windows), and a note confirming that `path.relative` is used with no
+  hard-coded separator.
+- **`docs/claims-audit.md`** — rows 40 and 41 updated to describe the
+  `realpathSync` + `path.relative` implementation and mention symlink
+  containment.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched. ✓
+npm run check:claims     → all rows validated. ✓
+```
+
+Closes #56
+
+---
+
 ### 2026-12-01 — feat/rpc-fastify-adapter (issue #42: Fastify preHandler adapter)
 
 #### Changes

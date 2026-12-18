@@ -24,12 +24,12 @@
  * - Sandbox path isolation to prevent directory traversal
  */
 
-import { createReadStream, statSync, existsSync } from "fs";
+import { createReadStream, statSync, existsSync, realpathSync } from "fs";
 import { writeFile, mkdir } from "fs/promises";
 import { createHash } from "crypto";
 import { gzip } from "zlib";
 import { promisify } from "util";
-import { resolve, normalize, extname, basename, join } from "path";
+import { resolve, normalize, relative, extname, basename, join, isAbsolute } from "path";
 
 const gzipAsync = promisify(gzip);
 
@@ -90,17 +90,47 @@ export interface WasmManifest {
 
 /**
  * Validates that a file path resolves within the sandbox directory.
- * Throws on directory traversal attempts.
+ * Throws on directory traversal attempts, including symlinks that point outside
+ * the sandbox.
+ *
+ * Uses `fs.realpathSync` to resolve symlinks when the target exists, then
+ * decides containment with `path.relative` — no hard-coded separator, so the
+ * check works on both POSIX and Windows.
  */
 export function validateWasmPath(sandboxDir: string, filePath: string): string {
-  const normalizedSandbox = resolve(normalize(sandboxDir));
-  const resolved = resolve(normalizedSandbox, normalize(filePath));
-  if (!resolved.startsWith(normalizedSandbox + "/") && resolved !== normalizedSandbox) {
+  // Resolve the sandbox to its real path (follows symlinks).
+  let realSandbox: string;
+  try {
+    realSandbox = realpathSync(resolve(normalize(sandboxDir)));
+  } catch {
+    // Sandbox directory does not exist yet — fall back to a plain resolve so
+    // callers can still create files inside it.
+    realSandbox = resolve(normalize(sandboxDir));
+  }
+
+  // Build the candidate path.  Do not call realpathSync yet — the file may not
+  // exist (e.g. processWasm validates the path before writing the manifest).
+  const candidate = resolve(realSandbox, normalize(filePath));
+
+  // If the target already exists, resolve its real path so symlinks that point
+  // outside the sandbox are caught.
+  let realCandidate: string;
+  try {
+    realCandidate = realpathSync(candidate);
+  } catch {
+    // Target does not exist — use the lexically resolved path, which is safe
+    // because we control where new files are written.
+    realCandidate = candidate;
+  }
+
+  // path.relative works without a hard-coded separator on all platforms.
+  const rel = relative(realSandbox, realCandidate);
+  if (isAbsolute(rel) || rel.startsWith("..")) {
     throw new Error(
       `Path traversal detected: "${filePath}" resolves outside sandbox "${sandboxDir}"`
     );
   }
-  return resolved;
+  return realCandidate;
 }
 
 // ---------------------------------------------------------------------------

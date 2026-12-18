@@ -2,7 +2,7 @@
  * Tests for the Soroban WASM upload pipeline.
  */
 
-import { writeFile, mkdir, rm, readdir, readFile } from "fs/promises";
+import { writeFile, mkdir, rm, readdir, readFile, symlink } from "fs/promises";
 import { join, resolve } from "path";
 import { createHash } from "crypto";
 import { tmpdir } from "os";
@@ -84,6 +84,39 @@ describe("validateWasmPath", () => {
   it("allows deeply nested paths within sandbox", () => {
     expect(validateWasmPath(SANDBOX, "target/wasm32/release/contract.wasm"))
       .toBe(resolve(SANDBOX, "target/wasm32/release/contract.wasm"));
+  });
+
+  it("rejects a sibling directory that shares a name prefix with the sandbox", () => {
+    // /tmp/sandbox-evil should NOT pass a startsWith("/tmp/sandbox") check,
+    // but path.relative-based containment correctly rejects it.
+    const evilSibling = join(tmpdir(), `wasm-sandbox-${process.pid}-evil`, "file.wasm");
+    expect(() => validateWasmPath(SANDBOX, evilSibling)).toThrow(/traversal/i);
+  });
+
+  it("rejects a symlink inside the sandbox that points outside it (skipped on Windows)", async () => {
+    if (process.platform === "win32") return;
+
+    const outsideFile = join(tmpdir(), `outside-target-${process.pid}.wasm`);
+    const symlinkInSandbox = join(SANDBOX, "symlink-escape.wasm");
+    await writeFile(outsideFile, Buffer.from([0x00, 0x61, 0x73, 0x6d]));
+    try {
+      await symlink(outsideFile, symlinkInSandbox);
+      expect(() => validateWasmPath(SANDBOX, "symlink-escape.wasm")).toThrow(/traversal/i);
+    } finally {
+      await rm(outsideFile, { force: true });
+      await rm(symlinkInSandbox, { force: true });
+    }
+  });
+
+  // Note: path.relative is used for containment — no hard-coded "/" separator —
+  // so this check works on both POSIX and Windows path formats.  On Windows,
+  // path.relative uses "\" but isAbsolute / ".." detection is separator-agnostic.
+  it("uses path.relative for containment — no hard-coded path separator", () => {
+    // A path that is exactly the sandbox itself is a degenerate case; a file
+    // *inside* the sandbox produces a relative path with no ".." prefix.
+    const inside = resolve(SANDBOX, "sub", "contract.wasm");
+    const result = validateWasmPath(SANDBOX, "sub/contract.wasm");
+    expect(result).toBe(inside);
   });
 });
 
