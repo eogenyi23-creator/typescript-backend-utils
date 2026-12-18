@@ -45,9 +45,17 @@ This library has not undergone a formal security audit. It is not formally verif
 - The Lua token bucket script is atomic within a single Redis instance. In a Redis
   Cluster, ensure bucket keys hash to the same slot (see SECURITY note in
   [`docs/claims-audit.md`](docs/claims-audit.md) claim #46).
-- The limiter fails open on Redis errors — requests pass through rather than being
-  blocked. This is intentional to avoid cascading failures, but it means rate limiting
-  is temporarily bypassed when Redis is unreachable.
+- By default the limiter fails open on Redis errors — requests pass through rather
+  than being blocked. Set `failOpen: false` in `RpcRateLimiterOptions` to respond
+  503 instead, which prevents unbounded traffic from reaching upstream when Redis
+  is down. Only use `failOpen: false` if your service can tolerate 503 responses
+  during Redis outages.
+- Use `onError` in `RpcRateLimiterOptions` to receive Redis errors in your own
+  logging or alerting pipeline instead of relying on the default `console.error`.
+  Errors thrown by `onError` are swallowed so they cannot break the request path.
+- Framework adapters (`honoRateLimiter`, `fastifyRateLimiter`) both call
+  `limiter.check()` internally and share the same Redis buckets as the Express
+  middleware. No separate configuration is needed for adapter-level rate limiting.
 
 ### `horizonEventHandler`
 

@@ -166,6 +166,68 @@ describe("createRpcRateLimiter", () => {
     });
   });
 
+  describe("onError hook", () => {
+    it("calls onError with the error and context instead of console.error", async () => {
+      redis.simulateError(true);
+      const errors: Array<{ err: unknown; ctx: { endpoint: string; identifier: string } }> = [];
+      const mw = createRpcRateLimiter("soroban-rpc", "public", redis as never, {}, {
+        onError: (err, ctx) => { errors.push({ err, ctx }); },
+      });
+      const res = new MockResponse();
+      let next = false;
+      await mw(makeReq("1.2.3.4"), res, () => { next = true; });
+      expect(next).toBe(true); // still fails open by default
+      expect(errors).toHaveLength(1);
+      expect(errors[0].ctx.endpoint).toBe("soroban-rpc");
+      expect(errors[0].ctx.identifier).toBe("1.2.3.4");
+      expect(errors[0].err).toBeInstanceOf(Error);
+    });
+
+    it("does not break the request path when onError itself throws", async () => {
+      redis.simulateError(true);
+      const mw = createRpcRateLimiter("soroban-rpc", "public", redis as never, {}, {
+        onError: () => { throw new Error("onError exploded"); },
+      });
+      const res = new MockResponse();
+      let next = false;
+      await expect(mw(makeReq(), res, () => { next = true; })).resolves.not.toThrow();
+      expect(next).toBe(true);
+    });
+  });
+
+  describe("failOpen: false", () => {
+    it("returns 503 and does not call next() when Redis is down and failOpen is false", async () => {
+      redis.simulateError(true);
+      const mw = createRpcRateLimiter("soroban-rpc", "public", redis as never, {}, { failOpen: false });
+      const res = new MockResponse();
+      let next = false;
+      await mw(makeReq(), res, () => { next = true; });
+      expect(next).toBe(false);
+      expect(res.statusCode).toBe(503);
+    });
+
+    it("sets Retry-After: 1 on the 503 response", async () => {
+      redis.simulateError(true);
+      const mw = createRpcRateLimiter("soroban-rpc", "public", redis as never, {}, { failOpen: false });
+      const res = new MockResponse();
+      await mw(makeReq(), res, () => {});
+      expect(res.headers["Retry-After"]).toBe(1);
+    });
+
+    it("calls onError before returning 503 when failOpen is false", async () => {
+      redis.simulateError(true);
+      const errors: unknown[] = [];
+      const mw = createRpcRateLimiter("soroban-rpc", "public", redis as never, {}, {
+        failOpen: false,
+        onError: (err) => { errors.push(err); },
+      });
+      const res = new MockResponse();
+      await mw(makeReq(), res, () => {});
+      expect(res.statusCode).toBe(503);
+      expect(errors).toHaveLength(1);
+    });
+  });
+
   describe("trustProxy and IP resolution", () => {
     it("uses X-Forwarded-For when trustProxy is true", async () => {
       // Two requests from the same forwarded IP should share a bucket
@@ -249,6 +311,78 @@ describe("createRpcRateLimiter", () => {
       await mw(makeReq("oo-ip-2"), res, () => { next = true; });
       expect(next).toBe(false);
       expect(res.statusCode).toBe(429);
+    });
+
+    it("check() returns allowed=true for a fresh bucket", async () => {
+      const limiter = RpcRateLimiter.create("soroban-rpc", redis as never, "public");
+      const result = await limiter.check("check-user-1");
+      expect(result.allowed).toBe(true);
+      expect(typeof result.remaining).toBe("number");
+      expect(result.retryAfter).toBe(0);
+    });
+
+    it("check() returns allowed=false after bucket is exhausted", async () => {
+      const limiter = RpcRateLimiter.create("soroban-rpc", redis as never, "public", { maxTokens: 2 });
+      await limiter.check("check-user-2");
+      await limiter.check("check-user-2");
+      const result = await limiter.check("check-user-2");
+      expect(result.allowed).toBe(false);
+      expect(result.retryAfter).toBeGreaterThan(0);
+    });
+
+    it("check() and middleware() share the same bucket for the same identifier", async () => {
+      const limiter = RpcRateLimiter.create("soroban-rpc", redis as never, "public", { maxTokens: 2 });
+      const mw = limiter.middleware();
+      // consume one token via middleware, one via check()
+      await mw(makeReq("shared-bucket-ip"), new MockResponse(), () => {});
+      await limiter.check("shared-bucket-ip");
+      // bucket now empty — check() must see allowed=false
+      const result = await limiter.check("shared-bucket-ip");
+      expect(result.allowed).toBe(false);
+    });
+
+    it("check() remaining and retryAfter match the middleware headers for the same call sequence", async () => {
+      const limiter = RpcRateLimiter.create("soroban-rpc", redis as never, "public", { maxTokens: 3 });
+      const mw = limiter.middleware();
+
+      // consume all 3 tokens via middleware
+      for (let i = 0; i < 3; i++) {
+        await mw(makeReq("header-match-ip"), new MockResponse(), () => {});
+      }
+      // 4th via middleware gives 429 — capture headers
+      const res = new MockResponse();
+      await mw(makeReq("header-match-ip"), res, () => {});
+      expect(res.statusCode).toBe(429);
+      const mwRetryAfter = res.headers["X-RateLimit-Retry-After"] as number;
+      const mwRemaining = res.headers["X-RateLimit-Remaining"] as number;
+
+      // check() on a fresh bucket (different identifier) with 3 tokens, then exhaust
+      const limiter2 = RpcRateLimiter.create("soroban-rpc", redis as never, "public", { maxTokens: 3 });
+      for (let i = 0; i < 3; i++) await limiter2.check("header-match-ip2");
+      const checkResult = await limiter2.check("header-match-ip2");
+      expect(checkResult.allowed).toBe(false);
+      expect(checkResult.remaining).toBe(mwRemaining);
+      expect(checkResult.retryAfter).toBe(mwRetryAfter);
+    });
+
+    it("check() fails open on Redis error without throwing", async () => {
+      redis.simulateError(true);
+      const limiter = RpcRateLimiter.create("soroban-rpc", redis as never, "public", { maxTokens: 60 });
+      const result = await limiter.check("some-user");
+      expect(result.allowed).toBe(true);
+      expect(result.remaining).toBe(60);
+      expect(result.retryAfter).toBe(0);
+    });
+
+    it("check() calls onError when Redis fails", async () => {
+      redis.simulateError(true);
+      const errors: unknown[] = [];
+      const limiter = RpcRateLimiter.create("soroban-rpc", redis as never, "public", {}, {
+        onError: (err) => { errors.push(err); },
+      });
+      const result = await limiter.check("some-user");
+      expect(result.allowed).toBe(true);
+      expect(errors).toHaveLength(1);
     });
   });
 });
