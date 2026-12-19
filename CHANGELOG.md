@@ -9,6 +9,44 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-21 — fix/wasm-pipeline-chunk-size-manifest (issue #59: validate chunkSize and let callers control manifest writing)
+
+#### Changes
+- **`src/wasmPipeline.ts`** — `processWasm()` now validates `chunkSize` before
+  streaming: a value that is not a finite integer ≥ 1 (0, negative, NaN,
+  non-integer) throws a `TypeError` naming the field. Three new
+  `WasmPipelineConfig` fields: `writeManifest?: boolean` (default `true` —
+  existing behaviour unchanged); `manifestName?: string` (default:
+  `${fileName}.${Date.now()}.manifest.json`; path separators `/` and `\` are
+  rejected with a `TypeError`). New `WasmManifest.manifestPath?: string` field
+  set to the absolute path of the written manifest file, or `undefined` when
+  `writeManifest` is `false`.
+- **`README.md`** — WASM Upload Pipeline section documents `chunkSize`
+  validation behaviour, `writeManifest`, `manifestName`, and `manifestPath`.
+- **`tests/wasmPipeline.test.ts`** — two new describe blocks:
+  - `processWasm — chunkSize validation` — 6 tests: TypeError for 0, −1, NaN,
+    1.5; accepts 1 and 65 536.
+  - `processWasm — writeManifest and manifestName` — 6 tests: `writeManifest:
+    false` (no file, undefined `manifestPath`); `writeManifest: true` (file
+    written, path returned); custom `manifestName` used as filename;
+    `manifestName` with `../` rejected; backslash rejected; default behaviour
+    unchanged (timestamp in filename).
+- **`docs/claims-audit.md`** — rows 77–81 added.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #59
+
+---
+
 ### 2026-12-20 — fix/batcher-sleep-listener-leak (issue #45: sleep() leaks one abort listener per retry delay)
 
 #### Changes

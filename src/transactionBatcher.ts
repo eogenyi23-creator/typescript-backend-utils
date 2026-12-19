@@ -43,6 +43,12 @@ export interface TransactionBatcherConfig<T = unknown> {
   /** Maximum random jitter added to backoff in ms (default: 200) */
   maxJitter?: number;
   /**
+   * Jitter strategy for exponential backoff (default: "additive").
+   * - `"additive"` — exponential + Math.random() * maxJitter
+   * - `"full"`     — Math.random() * exponential (maxJitter unused)
+   */
+  jitterMode?: "additive" | "full";
+  /**
    * Called after a task throws an error. Return `true` to retry (default),
    * `false` to reject immediately without consuming further attempts.
    */
@@ -103,7 +109,7 @@ export type TransactionTask<T> = () => Promise<T>;
  * - `backoffMultiplier`: finite number ≥ 1
  * - `maxJitter`:        finite number ≥ 0
  */
-function validateConfig(config: Required<TransactionBatcherConfig>): void {
+function validateConfig(config: Required<Omit<TransactionBatcherConfig, "shouldRetry" | "evaluate" | "jitterMode">>): void {
   function requireFiniteGte(field: string, value: number, min: number): void {
     if (!Number.isFinite(value) || value < min) {
       throw new TypeError(
@@ -196,6 +202,7 @@ export class TransactionBatcher<T> {
   private readonly config: Required<Omit<TransactionBatcherConfig<T>, "shouldRetry" | "evaluate">> & {
     shouldRetry: (error: Error, attempt: number) => boolean;
     evaluate: (result: T) => "success" | "retry" | "fail";
+    jitterMode: "additive" | "full";
   };
   private liveRecords: Map<string, TransactionRecord<T>> = new Map();
   /** Instance-level counter to generate unique task IDs without global state */
@@ -206,11 +213,13 @@ export class TransactionBatcher<T> {
       maxRetries: 3,
       backoffMultiplier: 2,
       maxJitter: 200,
+      jitterMode: "additive",
       shouldRetry: () => true,
       evaluate: () => "success",
       ...config,
     };
-    validateConfig(this.config);
+    const { shouldRetry: _sr, evaluate: _ev, jitterMode: _jm, ...validatable } = this.config;
+    validateConfig(validatable);
   }
 
   private nextId(): string {
@@ -332,7 +341,7 @@ export class TransactionBatcher<T> {
     const record = this.liveRecords.get(id);
     if (!record) return;
 
-    const { maxRetries, retryInterval, backoffMultiplier, maxJitter, shouldRetry, evaluate } = this.config;
+    const { maxRetries, retryInterval, backoffMultiplier, maxJitter, jitterMode, shouldRetry, evaluate } = this.config;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       if (signal?.aborted) {

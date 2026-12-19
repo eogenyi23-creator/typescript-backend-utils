@@ -518,3 +518,101 @@ describe("parseWasmSections", () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// processWasm — chunkSize validation and manifest control (#59)
+// ---------------------------------------------------------------------------
+
+describe("processWasm — chunkSize validation", () => {
+  it("throws TypeError for chunkSize: 0", async () => {
+    await createFakeWasm("chunk-zero.wasm");
+    await expect(processWasm("chunk-zero.wasm", makeConfig({ chunkSize: 0 }))).rejects.toThrow(TypeError);
+    await expect(processWasm("chunk-zero.wasm", makeConfig({ chunkSize: 0 }))).rejects.toThrow(/chunkSize/);
+  });
+
+  it("throws TypeError for chunkSize: -1", async () => {
+    await createFakeWasm("chunk-neg.wasm");
+    await expect(processWasm("chunk-neg.wasm", makeConfig({ chunkSize: -1 }))).rejects.toThrow(TypeError);
+  });
+
+  it("throws TypeError for chunkSize: NaN", async () => {
+    await createFakeWasm("chunk-nan.wasm");
+    await expect(processWasm("chunk-nan.wasm", makeConfig({ chunkSize: NaN }))).rejects.toThrow(TypeError);
+  });
+
+  it("throws TypeError for chunkSize: 1.5 (non-integer)", async () => {
+    await createFakeWasm("chunk-float.wasm");
+    await expect(processWasm("chunk-float.wasm", makeConfig({ chunkSize: 1.5 }))).rejects.toThrow(TypeError);
+  });
+
+  it("accepts chunkSize: 1 (boundary)", async () => {
+    await createFakeWasm("chunk-one.wasm");
+    const result = await processWasm("chunk-one.wasm", makeConfig({ chunkSize: 1 }));
+    expect(result.chunkCount).toBeGreaterThan(0);
+  });
+
+  it("accepts chunkSize: 65536 (default value)", async () => {
+    await createFakeWasm("chunk-default.wasm");
+    const result = await processWasm("chunk-default.wasm", makeConfig({ chunkSize: 65_536 }));
+    expect(result.wasmMagicValid).toBe(true);
+  });
+});
+
+describe("processWasm — writeManifest and manifestName", () => {
+  it("writeManifest: false — no manifest file created", async () => {
+    await createFakeWasm("no-manifest.wasm");
+    const before = await readdir(OUTPUT);
+    const result = await processWasm("no-manifest.wasm", makeConfig({ writeManifest: false }));
+    const after = await readdir(OUTPUT);
+    // No new manifest file
+    expect(after.length).toBe(before.length);
+    // manifestPath is undefined on the result
+    expect(result.manifestPath).toBeUndefined();
+  });
+
+  it("writeManifest: true (default) — manifest file is created and manifestPath set", async () => {
+    await createFakeWasm("with-manifest.wasm");
+    const result = await processWasm("with-manifest.wasm", makeConfig());
+    expect(result.manifestPath).toBeDefined();
+    expect(existsSync(result.manifestPath!)).toBe(true);
+    const content = JSON.parse(await readFile(result.manifestPath!, "utf8"));
+    expect(content.sha256).toHaveLength(64);
+  });
+
+  it("custom manifestName — file written under that name", async () => {
+    await createFakeWasm("custom-name.wasm");
+    const result = await processWasm(
+      "custom-name.wasm",
+      makeConfig({ manifestName: "my-fixed-manifest.json" })
+    );
+    expect(result.manifestPath).toBe(join(OUTPUT, "my-fixed-manifest.json"));
+    expect(existsSync(result.manifestPath!)).toBe(true);
+  });
+
+  it("manifestName containing ../ is rejected with TypeError", async () => {
+    await createFakeWasm("traversal-manifest.wasm");
+    await expect(
+      processWasm("traversal-manifest.wasm", makeConfig({ manifestName: "../evil.json" }))
+    ).rejects.toThrow(TypeError);
+    await expect(
+      processWasm("traversal-manifest.wasm", makeConfig({ manifestName: "../evil.json" }))
+    ).rejects.toThrow(/manifestName/);
+  });
+
+  it("manifestName containing backslash is rejected with TypeError", async () => {
+    await createFakeWasm("bs-manifest.wasm");
+    await expect(
+      processWasm("bs-manifest.wasm", makeConfig({ manifestName: "sub\\evil.json" }))
+    ).rejects.toThrow(TypeError);
+  });
+
+  it("default behaviour unchanged — manifest written with timestamp in name", async () => {
+    await createFakeWasm("default-manifest.wasm");
+    const before = await readdir(OUTPUT);
+    await processWasm("default-manifest.wasm", makeConfig());
+    const after = await readdir(OUTPUT);
+    const newFiles = after.filter((f) => !before.includes(f));
+    expect(newFiles.length).toBe(1);
+    expect(newFiles[0]).toMatch(/^default-manifest\.wasm\.\d+\.manifest\.json$/);
+  });
+});

@@ -176,7 +176,10 @@ export interface WasmPipelineConfig {
   sandboxDir: string;
   /** Output directory for manifest JSON files */
   outputDir?: string;
-  /** Chunk size in bytes (default: 64 KB) */
+  /**
+   * Chunk size in bytes (default: 64 KB). Must be a finite integer ≥ 1.
+   * Passing 0, negative, NaN, or a non-integer throws a `TypeError`.
+   */
   chunkSize?: number;
   /** Whether to validate WASM magic bytes (default: true) */
   validateMagic?: boolean;
@@ -187,6 +190,18 @@ export interface WasmPipelineConfig {
    * sections are present. Default: false.
    */
   requireSorobanSections?: boolean;
+  /**
+   * Whether to write the manifest JSON file. Default: `true`.
+   * When `false`, no file is written and `WasmManifest.manifestPath` is
+   * `undefined`.
+   */
+  writeManifest?: boolean;
+  /**
+   * Custom filename for the manifest JSON (used as-is, no directory allowed).
+   * Default: `${fileName}.${Date.now()}.manifest.json`. Path separators
+   * (`/` and `\`) are rejected with a `TypeError`.
+   */
+  manifestName?: string;
 }
 
 export interface WasmChunkRecord {
@@ -245,6 +260,11 @@ export interface WasmManifest {
   warnings: string[];
   /** ISO timestamp when processing completed */
   completedAt: string;
+  /**
+   * Absolute path of the manifest file that was written, or `undefined` when
+   * `writeManifest` was `false` (no file written).
+   */
+  manifestPath?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -332,7 +352,25 @@ export async function processWasm(
     outputDir = sandboxDir,
     chunkSize = 65_536,
     validateMagic = true,
+    writeManifest = true,
+    manifestName: manifestNameOverride,
   } = config;
+
+  // 0. Validate chunkSize — must be a finite integer ≥ 1
+  if (!Number.isInteger(chunkSize) || chunkSize < 1) {
+    throw new TypeError(
+      `WasmPipelineConfig.chunkSize must be a finite integer >= 1, got ${chunkSize}`
+    );
+  }
+
+  // Validate manifestName when provided — no path separators allowed
+  if (manifestNameOverride !== undefined) {
+    if (manifestNameOverride.includes("/") || manifestNameOverride.includes("\\")) {
+      throw new TypeError(
+        `WasmPipelineConfig.manifestName must be a plain filename with no path separators, got "${manifestNameOverride}"`
+      );
+    }
+  }
 
   // 1. Validate path
   const safePath = validateWasmPath(sandboxDir, filePath);
@@ -433,8 +471,13 @@ export async function processWasm(
     completedAt: new Date().toISOString(),
   };
 
-  const manifestName = `${fileName}.${Date.now()}.manifest.json`;
-  await writeFile(join(outputDir, manifestName), JSON.stringify(manifest, null, 2), "utf8");
+  if (writeManifest) {
+    const resolvedManifestName =
+      manifestNameOverride ?? `${fileName}.${Date.now()}.manifest.json`;
+    const manifestFilePath = join(outputDir, resolvedManifestName);
+    await writeFile(manifestFilePath, JSON.stringify(manifest, null, 2), "utf8");
+    manifest.manifestPath = manifestFilePath;
+  }
 
   return manifest;
 }
