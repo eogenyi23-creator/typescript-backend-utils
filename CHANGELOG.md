@@ -9,30 +9,31 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-19 — feat/horizon-injectable-clock (issue #88: injectable clock for deterministic replay-window boundary tests)
+### 2026-12-19 — fix/lru-has-recency-semantics (issue #89: pin and document LRUCache recency semantics)
 
 #### Changes
-- **`src/horizonEventHandler.ts`** — `HorizonEventHandlerConfig` gains an
-  optional `now?: () => number` (default `Date.now`).
-  `createHorizonEventHandler()` routes every replay-age computation through
-  that clock (`Math.floor(now() / 1000)`) instead of an inline `Date.now()`,
-  and hands the same clock-derived second to the idempotency store
-  (`hasAndMark()` / `mark()`) rather than the payload timestamp. Exported pure
-  helpers (`computeHorizonSignature`, `verifyHorizonSignature`,
-  `validateHorizonPayload`) are unchanged, and no clock injection was added to
-  `contractCache` / `rpcRateLimiter` — fake timers keep working there. With
-  `now` unset the handler reads the wall clock exactly as before, so default
-  behaviour is unchanged.
-- **`tests/horizonEventHandler.test.ts`** — new
-  `createHorizonEventHandler — injectable clock (now option)` block that uses
-  a fixed clock and no jest fake timers: age === `maxAgeSeconds` accepted,
-  `maxAgeSeconds + 1` rejected (`replay_attack`), timestamp exactly 60 s in
-  the future accepted, 61 s rejected (`future_timestamp`); the clock-derived
-  second is asserted on both the in-memory and the Redis idempotency paths;
-  and default-clock acceptance is covered for the `now`-unset case.
-- **`README.md`** — Horizon Event Handler section documents the `now` option.
-- **`docs/claims-audit.md`** — rows 69–70 added for the inclusive boundary
-  behaviour and the clock-driven idempotency timestamps.
+- **`src/contractCache.ts`** — `LRUCache` now has a single, documented
+  recency rule. `has()` refreshes recency exactly like `get()`: after the
+  wall-clock expiry check it deletes and re-sets the entry, moving it to the
+  MRU position, so a probe counts as a use and protects the entry from
+  eviction. Previously `has()` only inspected the map and left the entry at
+  its old recency position, so mixed `has()`/`get()` workloads could evict
+  entries the probe traffic was implicitly protecting. Added
+  `LRUCache.peek(key)` — a read that deliberately does not refresh recency
+  (returns a deep clone, treats expired entries as absent and removes them
+  lazily). The `LRUCache` class doc now states which operations count as a
+  use (`get`, `has`, `set`), which do not (`peek`, `delete`), and requires any
+  future invalidation helper (e.g. a prefix-based `deleteByPrefix`) to stay
+  consistent with that rule: removal only, never a recency refresh.
+- **`tests/contractCache.test.ts`** — new tests pin the rule at the eviction
+  boundary: fill to capacity, probe one cold entry with `has()`, insert past
+  capacity and assert the unprobed neighbour was evicted; the mirrored test
+  asserts `peek()` does not protect the cold entry. Also covers `peek()`
+  deep-clone isolation and `has()` treating expired entries as absent.
+- **`README.md`** — Contract State Cache section now states the touch rule
+  (`get`/`has`/`set` refresh recency; `peek()` does not).
+- **`docs/claims-audit.md`** — rows 64–65 added for the `has()` recency
+  refresh and the non-refreshing `peek()`.
 
 #### Verification
 ```
@@ -44,7 +45,7 @@ npm run check:readme-examples → all snippet(s) matched ✓
 npm run check:claims     → 65 rows validated ✓
 ```
 
-Closes #88
+Closes #89
 
 ---
 
