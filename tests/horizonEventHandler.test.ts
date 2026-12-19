@@ -1,5 +1,8 @@
 /**
  * Tests for the Stellar Horizon event handler.
+ *
+ * Includes deterministic replay-window boundary coverage via the injectable
+ * `now` config option (no jest fake timers are used for those cases).
  */
 
 import {
@@ -317,6 +320,121 @@ describe("createHorizonEventHandler", () => {
       expect(res.statusCode).toBe(202);
       expect(result.accepted).toBe(true);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// createHorizonEventHandler — injectable clock (now option)
+// ---------------------------------------------------------------------------
+
+describe("createHorizonEventHandler — injectable clock (now option)", () => {
+  // Fixed clock: no jest fake timers are used anywhere in this block.
+  const FIXED_NOW_MS = 1_700_000_000_000;
+  const FIXED_NOW_SEC = 1_700_000_000;
+
+  it("accepts an event whose age is exactly maxAgeSeconds (boundary)", async () => {
+    const handler = createHorizonEventHandler(
+      { secret: TEST_SECRET, maxAgeSeconds: 300, now: () => FIXED_NOW_MS },
+      new HorizonIdempotencyStore(), new HorizonEventQueue()
+    );
+    const payload = makePayload({ timestamp: FIXED_NOW_SEC - 300 });
+    const res = new MockResponse();
+    const result = await handler(makeRequest(payload), res);
+    expect(res.statusCode).toBe(202);
+    expect(result.accepted).toBe(true);
+    expect(result.reason).toBeUndefined();
+  });
+
+  it("rejects an event whose age is maxAgeSeconds + 1", async () => {
+    const handler = createHorizonEventHandler(
+      { secret: TEST_SECRET, maxAgeSeconds: 300, now: () => FIXED_NOW_MS },
+      new HorizonIdempotencyStore(), new HorizonEventQueue()
+    );
+    const payload = makePayload({ timestamp: FIXED_NOW_SEC - 301 });
+    const res = new MockResponse();
+    const result = await handler(makeRequest(payload), res);
+    expect(res.statusCode).toBe(400);
+    expect(result.accepted).toBe(false);
+    expect(result.reason).toBe("replay_attack");
+  });
+
+  it("accepts an event whose timestamp is exactly 60 s in the future (skew boundary)", async () => {
+    const handler = createHorizonEventHandler(
+      { secret: TEST_SECRET, maxAgeSeconds: 300, now: () => FIXED_NOW_MS },
+      new HorizonIdempotencyStore(), new HorizonEventQueue()
+    );
+    const payload = makePayload({ timestamp: FIXED_NOW_SEC + 60 });
+    const res = new MockResponse();
+    const result = await handler(makeRequest(payload), res);
+    expect(res.statusCode).toBe(202);
+    expect(result.accepted).toBe(true);
+    expect(result.reason).toBeUndefined();
+  });
+
+  it("rejects an event whose timestamp is 61 s in the future", async () => {
+    const handler = createHorizonEventHandler(
+      { secret: TEST_SECRET, maxAgeSeconds: 300, now: () => FIXED_NOW_MS },
+      new HorizonIdempotencyStore(), new HorizonEventQueue()
+    );
+    const payload = makePayload({ timestamp: FIXED_NOW_SEC + 61 });
+    const res = new MockResponse();
+    const result = await handler(makeRequest(payload), res);
+    expect(res.statusCode).toBe(400);
+    expect(result.accepted).toBe(false);
+    expect(result.reason).toBe("future_timestamp");
+  });
+
+  it("passes the clock-derived timestamp to the in-memory idempotency store", async () => {
+    class TimestampCapturingStore extends HorizonIdempotencyStore {
+      lastMarkTs: number | null = null;
+      mark(eventId: string, ts: number): void {
+        this.lastMarkTs = ts;
+        super.mark(eventId, ts);
+      }
+    }
+    const store = new TimestampCapturingStore();
+    const handler = createHorizonEventHandler(
+      { secret: TEST_SECRET, now: () => FIXED_NOW_MS },
+      store, new HorizonEventQueue()
+    );
+    // Payload timestamp deliberately differs from the clock to prove the
+    // handler hands the store the clock-derived value, not the payload's.
+    const payload = makePayload({ timestamp: FIXED_NOW_SEC - 10 });
+    await handler(makeRequest(payload), new MockResponse());
+    expect(store.lastMarkTs).toBe(FIXED_NOW_SEC);
+  });
+
+  it("passes the clock-derived timestamp to the Redis idempotency store", async () => {
+    const setCalls: Array<{ key: string; value: string; ttl: number }> = [];
+    const mockRedis = {
+      async set(key: string, value: string, _ex: "EX", ttl: number, _nx: "NX"): Promise<string | null> {
+        setCalls.push({ key, value, ttl });
+        return "OK";
+      },
+      async exists(): Promise<number> { return 0; },
+    };
+    const store = new RedisIdempotencyStore(mockRedis as never);
+    const handler = createHorizonEventHandler(
+      { secret: TEST_SECRET, now: () => FIXED_NOW_MS },
+      store, new HorizonEventQueue()
+    );
+    const payload = makePayload({ timestamp: FIXED_NOW_SEC - 10 });
+    await handler(makeRequest(payload), new MockResponse());
+    expect(setCalls).toHaveLength(1);
+    expect(setCalls[0].value).toBe(String(FIXED_NOW_SEC));
+  });
+
+  it("accepts a current-timestamp event when now is not supplied (default clock)", async () => {
+    const handler = createHorizonEventHandler(
+      { secret: TEST_SECRET, maxAgeSeconds: 300 },
+      new HorizonIdempotencyStore(), new HorizonEventQueue()
+    );
+    const payload = makePayload({ timestamp: Math.floor(Date.now() / 1000) });
+    const res = new MockResponse();
+    const result = await handler(makeRequest(payload), res);
+    expect(res.statusCode).toBe(202);
+    expect(result.accepted).toBe(true);
+    expect(result.reason).toBeUndefined();
   });
 });
 

@@ -272,7 +272,10 @@ Verify and deduplicate HMAC-signed HTTP callbacks that deliver Horizon event dat
 The handler checks the `x-stellar-signature` header (HMAC-SHA256), rejects payloads
 older than `maxAgeSeconds` (default 300 s), and deduplicates by event ID.
 Horizon itself does not send webhooks; this handler is for use with a relay service
-that you operate or choose.
+(that you operate or choose). Pass the optional `now` config option to inject a clock:
+the replay window and the idempotency-store timestamps become pure functions of it,
+which makes boundary tests (age exactly `maxAgeSeconds`, skew exactly −60 s)
+deterministic. The default clock is `Date.now`.
 
 For Express, use `expressHorizonHandler` from `src/adapters/express.ts`, which reads
 the raw body from `req.body` (requires `express.raw({ type: '*/*' })`) and passes
