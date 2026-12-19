@@ -132,17 +132,26 @@ function validateConfig(config: Required<TransactionBatcherConfig>): void {
 // ---------------------------------------------------------------------------
 
 /**
- * Calculates exponential backoff with full jitter.
- * Full jitter prevents thundering-herd re-submission after fee spikes.
+ * Calculates exponential backoff with configurable jitter.
+ *
+ * - `"additive"` (default): exponential + Math.random() * maxJitter
+ * - `"full"`: Math.random() * exponential (thundering-herd prevention;
+ *   maxJitter is not used in this mode)
+ *
+ * Both modes cap the exponential component at 30 s.
  */
 function calcBackoff(
   attempt: number,
   baseMs: number,
   multiplier: number,
   maxJitter: number,
+  jitterMode: "additive" | "full" = "additive",
   cap = 30_000
 ): number {
   const exponential = Math.min(cap, baseMs * Math.pow(multiplier, attempt));
+  if (jitterMode === "full") {
+    return Math.random() * exponential;
+  }
   return exponential + Math.random() * maxJitter;
 }
 
@@ -376,7 +385,7 @@ export class TransactionBatcher<T> {
           record.error = error;
           return;
         }
-        const backoffMs = calcBackoff(attempt, retryInterval, backoffMultiplier, maxJitter);
+        const backoffMs = calcBackoff(attempt, retryInterval, backoffMultiplier, maxJitter, jitterMode);
         try {
           await sleep(backoffMs, signal);
         } catch {
