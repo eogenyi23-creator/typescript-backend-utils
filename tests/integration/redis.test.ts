@@ -10,6 +10,8 @@
  *   - Fail-open when Redis connection is refused
  *   - ContractCache L1 serves data when Redis is down
  *   - ContractCache L1/L2 round-trip and back-fill
+ *   - RedisIdempotencyStore SET NX EX atomicity across two clients, EX TTL
+ *     range, key disappearance after expiry, and custom keyPrefix isolation
  *
  * Design rules:
  *   - Every test creates its own Redis client and closes it in afterEach/afterAll.
@@ -22,6 +24,7 @@
 import { Redis } from "ioredis";
 import { createRpcRateLimiter, RpcRequest, RpcResponse } from "../../src/rpcRateLimiter.js";
 import { ContractCache, LedgerSequenceTracker, ContractStateKey } from "../../src/contractCache.js";
+import { RedisIdempotencyStore } from "../../src/horizonEventHandler.js";
 
 // ---------------------------------------------------------------------------
 // Skip guard
@@ -96,6 +99,11 @@ function uniqueKey(label: string): ContractStateKey {
     contractId: `C${process.pid}${Date.now()}${label}`,
     storageKey: `sk-${label}-${Math.random().toString(36).slice(2)}`,
   };
+}
+
+/** Unique event id per test to prevent cross-test idempotency-key bleed. */
+function uniqueEventId(label: string): string {
+  return `evt-${process.pid}-${Date.now()}-${label}-${Math.random().toString(36).slice(2)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -288,3 +296,96 @@ maybeDescribe("ContractCache — real Redis", () => {
     await closeRedis(deadRedis);
   });
 });
+
+// ---------------------------------------------------------------------------
+// RedisIdempotencyStore — real Redis integration
+// ---------------------------------------------------------------------------
+
+maybeDescribe("RedisIdempotencyStore — real Redis", () => {
+  // Two independent clients model two backend instances sharing one Redis.
+  let redisA: Redis;
+  let redisB: Redis;
+
+  beforeEach(() => {
+    redisA = makeRedis();
+    redisB = makeRedis();
+  });
+
+  afterEach(async () => {
+    await closeRedis(redisA);
+    await closeRedis(redisB);
+  });
+
+  it("accepts exactly one of two concurrent duplicate hasAndMark calls across store instances", async () => {
+    const eventId = uniqueEventId("nx-race");
+    const storeA = new RedisIdempotencyStore(redisA, { ttlSeconds: 60 });
+    const storeB = new RedisIdempotencyStore(redisB, { ttlSeconds: 60 });
+
+    // Two server "instances" race to mark the same event id. Real Redis SET NX
+    // EX must let exactly one of them win — no TOCTOU window between has and mark.
+    const results = await Promise.all([
+      storeA.hasAndMark(eventId, 1_700_000_000),
+      storeB.hasAndMark(eventId, 1_700_000_000),
+    ]);
+    const fresh = results.filter((dup) => dup === false).length;
+    const duplicates = results.filter((dup) => dup === true).length;
+    expect(fresh).toBe(1);
+    expect(duplicates).toBe(1);
+
+    // Any later attempt — from either instance — is a duplicate.
+    expect(await storeA.hasAndMark(eventId, 1_700_000_001)).toBe(true);
+    expect(await storeB.hasAndMark(eventId, 1_700_000_002)).toBe(true);
+    // has() agrees from both instances.
+    expect(await storeA.has(eventId)).toBe(true);
+    expect(await storeB.has(eventId)).toBe(true);
+  });
+
+  it("writes the idempotency key with a TTL inside [ttlSeconds - 1, ttlSeconds]", async () => {
+    const eventId = uniqueEventId("ttl-range");
+    const store = new RedisIdempotencyStore(redisA, { ttlSeconds: 30 });
+
+    expect(await store.hasAndMark(eventId, 1_700_000_000)).toBe(false);
+
+    const ttl = await redisB.ttl(`horizon:idempotency:${eventId}`);
+    expect(ttl).toBeGreaterThanOrEqual(30 - 1);
+    expect(ttl).toBeLessThanOrEqual(30);
+  });
+
+  it("drops the idempotency key after the EX expiry elapses", async () => {
+    const eventId = uniqueEventId("expiry");
+    const store = new RedisIdempotencyStore(redisA, { ttlSeconds: 1 });
+
+    expect(await store.hasAndMark(eventId, 1_700_000_000)).toBe(false);
+    expect(await store.has(eventId)).toBe(true);
+
+    // Short TTL stands in for fake time: wait past the 1 s expiry.
+    await new Promise((resolve) => setTimeout(resolve, 1_400));
+
+    expect(await store.has(eventId)).toBe(false);
+    expect(await redisB.exists(`horizon:idempotency:${eventId}`)).toBe(0);
+    // The event is processable again once the key has expired.
+    expect(await store.hasAndMark(eventId, 1_700_000_000)).toBe(false);
+  });
+
+  it("isolates keys of a custom keyPrefix store from the default-prefixed store", async () => {
+    const eventId = uniqueEventId("prefix");
+    const defaultStore = new RedisIdempotencyStore(redisA, { ttlSeconds: 60 });
+    const customStore = new RedisIdempotencyStore(redisB, {
+      ttlSeconds: 60,
+      keyPrefix: "relay-a:idempotency:",
+    });
+
+    // The default-prefixed store marks the event id…
+    expect(await defaultStore.hasAndMark(eventId, 1_700_000_000)).toBe(false);
+    // …but the custom-prefix store keeps its own keyspace, so the same event id
+    // is fresh there and writes under the custom prefix.
+    expect(await customStore.hasAndMark(eventId, 1_700_000_000)).toBe(false);
+
+    expect(await redisA.exists(`horizon:idempotency:${eventId}`)).toBe(1);
+    expect(await redisB.exists(`relay-a:idempotency:${eventId}`)).toBe(1);
+    // Within each keyspace the event is now a duplicate.
+    expect(await defaultStore.hasAndMark(eventId, 1_700_000_000)).toBe(true);
+    expect(await customStore.hasAndMark(eventId, 1_700_000_000)).toBe(true);
+  });
+});
+
