@@ -9,6 +9,44 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-19 — docs/readme-structure-tree (issue #87: bring the README repository-structure tree back in sync)
+
+#### Changes
+- **`README.md`** — the Repository Structure tree now lists everything tracked
+  at the repository root with a one-line purpose per entry, restoring the
+  entries that had drifted out: `scripts/` (`check-readme-examples.mjs`,
+  `check-claims.mjs` — the checks CONTRIBUTING.md and CI run), `testnet/`
+  (`helpers.ts`, `run.mjs`, collapsed `contract/` fixture), `docs/testnet.md`
+  and `docs/testnet-run.md`, `CHANGELOG.md`, `tsconfig.testnet.json`,
+  `.github/workflows/publish.yml`, `jest.config.js`, `.gitignore`,
+  `README.md`, `tests/harnessHelpers.test.ts`,
+  `tests/adapters/express.test.ts` and `tests/adapters/expressHttpReceiver.test.ts`,
+  plus purposes for the configs and policy files that were listed bare.
+  A maintenance note under the tree states the rule going forward: the tree is
+  hand-maintained, must be updated whenever a top-level file or directory is
+  added (new `src/adapters/` modules, `docs/` pages, and check scripts are all
+  still landing), and names the intentional exclusions with reasons
+  (`package-lock.json`, `node_modules/`, `dist/`, `dist-testnet/`, `coverage/`,
+  Rust build artifacts under `testnet/contract/`), pointing contributors at
+  `git ls-files` as the source of truth.
+- No code changed; the doc-integrity checks are the verification for this
+  entry (`check:readme-examples` snippet matching is unaffected because the
+  tree contains no snippet markers).
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all unit tests passed, integration skipped (no REDIS_URL)
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → unchanged row set validated ✓
+```
+
+Closes #87
+
+---
+
 ### 2026-12-02 — feat/wasm-soroban-section-parser (issue #58: detect Soroban contracts by reading custom sections)
 
 #### Changes
