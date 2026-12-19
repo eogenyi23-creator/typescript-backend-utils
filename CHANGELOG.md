@@ -9,6 +9,38 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-20 — fix/batcher-sleep-listener-leak (issue #45: sleep() leaks one abort listener per retry delay)
+
+#### Changes
+- **`src/transactionBatcher.ts`** — `sleep()` now removes the abort listener when
+  the timer fires normally. Previously `signal.addEventListener("abort", …,
+  { once: true })` registered the listener but never removed it when the timer
+  resolved, so a long-lived `AbortSignal` shared across many batcher runs
+  accumulated one listener per retry delay (Node emits
+  `MaxListenersExceededWarning` at 11). The fix names the listener function
+  `onAbort` and calls `signal.removeEventListener("abort", onAbort)` inside the
+  `setTimeout` callback before resolving. Behaviour for an already-aborted
+  signal and for aborting during sleep is unchanged.
+- **`tests/transactionBatcher.test.ts`** — new `sleep listener cleanup` describe
+  block with one test: a fake `AbortSignal` counts `addEventListener` and
+  `removeEventListener` calls; after three tasks each retrying once (three
+  normal sleeps), `removeCount` equals `addCount` (both 3).
+- **`docs/claims-audit.md`** — row 66 added.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #45
+
+---
+
 ### 2026-12-19 — fix/lru-has-recency-semantics (issue #89: pin and document LRUCache recency semantics)
 
 #### Changes

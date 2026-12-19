@@ -79,6 +79,7 @@ The `check:claims` script (`npm run check:claims`) verifies that every `test-bac
 | 63 | `requireSorobanSections: true` makes `validate()` throw when sections are missing | wasmPipeline.ts | `WasmPipeline.validate()` checks `requireSorobanSections` and throws with missing section names | `tests/wasmPipeline.test.ts` | `WasmPipeline class > validate() > throws when requireSorobanSections=true and the binary has no Soroban sections` | test-backed |
 | 64 | `LRUCache.has()` refreshes recency exactly like `get()` — a probe counts as a use and protects the entry from eviction | contractCache.ts (LRUCache class doc) | `LRUCache.has()` deletes and re-sets the entry after the expiry check, moving it to the MRU position | `tests/contractCache.test.ts` | `LRUCache > has() refreshes recency like get() — a probe counts as a use` | test-backed |
 | 65 | `LRUCache.peek()` reads an entry without refreshing recency | contractCache.ts (LRUCache class doc) | `LRUCache.peek()` returns a deep clone without re-inserting the entry | `tests/contractCache.test.ts` | `LRUCache > peek() does not refresh recency` | test-backed |
+| 66 | `sleep()` removes the abort listener when the timer fires normally (no listener leak on long-lived AbortSignal) | transactionBatcher.ts | `sleep()` calls `signal.removeEventListener("abort", onAbort)` inside the timer callback | `tests/transactionBatcher.test.ts` | `TransactionBatcher > sleep listener cleanup > removes the abort listener after a normal sleep (no listener leak)` | test-backed |
 
 ---
 
