@@ -239,7 +239,10 @@ void preHandlerWithUser;
 
 Submit multiple Soroban transactions concurrently with automatic retry.
 Each task is a zero-argument async function. Use `submitWithResults` to get
-typed `fulfilled` and `rejected` buckets:
+typed `fulfilled` and `rejected` buckets. The default backoff uses additive
+jitter (`exponential + random(0, maxJitter)`); set `jitterMode: "full"` for
+full jitter (`random(0, exponential)`) which provides stronger thundering-herd
+prevention at the cost of a wider delay range:
 
 <!-- example: transaction-batcher -->
 ```typescript

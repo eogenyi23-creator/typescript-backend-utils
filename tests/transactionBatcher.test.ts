@@ -227,4 +227,220 @@ describe("TransactionBatcher", () => {
       expect(records.every((r) => r.status === "rejected")).toBe(true);
     });
   });
+
+  describe("jitterMode", () => {
+    // These tests spy on setTimeout to capture the delay argument passed by
+    // sleep(), which is exactly what calcBackoff() returns.  Math.random is
+    // mocked to a fixed value so the delay is deterministic.
+    //
+    // Config: retryInterval=100, backoffMultiplier=2, maxJitter=50, cap=30000
+    //   attempt 0: exponential = min(30000, 100 * 2^0) = 100
+    //   attempt 1: exponential = min(30000, 100 * 2^1) = 200
+    //   attempt 5: exponential = min(30000, 100 * 2^5) = 3200
+    //   attempt 9: exponential = min(30000, 100 * 2^9) = 30000  (cap hit)
+    //
+    // additive: delay = exponential + rand * maxJitter
+    //   rand=0.5: attempt 0 → 100 + 0.5*50 = 125
+    //             attempt 1 → 200 + 0.5*50 = 225
+    //             attempt 5 → 3200 + 0.5*50 = 3225
+    //   cap:      attempt 9 → 30000 + 0.5*50 = 30025  (cap on exponential only)
+    //
+    // full:     delay = rand * exponential  (maxJitter ignored)
+    //   rand=0.5: attempt 0 → 0.5*100 = 50
+    //             attempt 1 → 0.5*200 = 100
+    //             attempt 5 → 0.5*3200 = 1600
+    //   cap:      attempt 9 → 0.5*30000 = 15000
+
+    const BASE       = 100;
+    const MULTIPLIER = 2;
+    const MAX_JITTER = 50;
+    const RAND       = 0.5;
+
+    function exponentialAt(attempt: number, cap = 30_000): number {
+      return Math.min(cap, BASE * Math.pow(MULTIPLIER, attempt));
+    }
+
+    beforeEach(() => {
+      jest.spyOn(Math, "random").mockReturnValue(RAND);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it("additive mode: exact delay at attempts 0, 1, 5", async () => {
+      const capturedDelays: number[] = [];
+      const originalSetTimeout = global.setTimeout;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const spy = jest.spyOn(global, "setTimeout").mockImplementation((fn: any, delay?: number) => {
+        if ((delay ?? 0) > 0) capturedDelays.push(delay ?? 0);
+        return originalSetTimeout(fn, delay);
+      });
+
+      const batcher = new TransactionBatcher<string>({
+        maxConcurrency: 1,
+        batchSize: 10,
+        retryInterval: BASE,
+        backoffMultiplier: MULTIPLIER,
+        maxJitter: MAX_JITTER,
+        maxRetries: 5,
+        jitterMode: "additive",
+      });
+
+      let attempt = 0;
+      const task: TransactionTask<string> = () => {
+        if (attempt < 5) { attempt++; return Promise.reject(new Error("transient")); }
+        attempt++;
+        return Promise.resolve("ok");
+      };
+
+      await batcher.run([task]);
+      spy.mockRestore();
+
+      // delays captured: attempt 0→1→2→3→4 (5 retries, 5 sleeps)
+      expect(capturedDelays).toHaveLength(5);
+      expect(capturedDelays[0]).toBeCloseTo(exponentialAt(0) + RAND * MAX_JITTER, 5);
+      expect(capturedDelays[1]).toBeCloseTo(exponentialAt(1) + RAND * MAX_JITTER, 5);
+      expect(capturedDelays[4]).toBeCloseTo(exponentialAt(4) + RAND * MAX_JITTER, 5);
+    }, 10_000);
+
+    it("full mode: exact delay at attempts 0, 1, 5", async () => {
+      const capturedDelays: number[] = [];
+      const originalSetTimeout = global.setTimeout;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const spy = jest.spyOn(global, "setTimeout").mockImplementation((fn: any, delay?: number) => {
+        if ((delay ?? 0) > 0) capturedDelays.push(delay ?? 0);
+        return originalSetTimeout(fn, delay);
+      });
+
+      const batcher = new TransactionBatcher<string>({
+        maxConcurrency: 1,
+        batchSize: 10,
+        retryInterval: BASE,
+        backoffMultiplier: MULTIPLIER,
+        maxJitter: MAX_JITTER,
+        maxRetries: 5,
+        jitterMode: "full",
+      });
+
+      let attempt = 0;
+      const task: TransactionTask<string> = () => {
+        if (attempt < 5) { attempt++; return Promise.reject(new Error("transient")); }
+        attempt++;
+        return Promise.resolve("ok");
+      };
+
+      await batcher.run([task]);
+      spy.mockRestore();
+
+      expect(capturedDelays).toHaveLength(5);
+      expect(capturedDelays[0]).toBeCloseTo(RAND * exponentialAt(0), 5);
+      expect(capturedDelays[1]).toBeCloseTo(RAND * exponentialAt(1), 5);
+      expect(capturedDelays[4]).toBeCloseTo(RAND * exponentialAt(4), 5);
+    }, 10_000);
+
+    it("additive mode: cap applies to the exponential component only", async () => {
+      // Use a mock setTimeout that fires immediately and captures the delay,
+      // so this test doesn't take 30 s of real wall time.
+      const capturedDelays: number[] = [];
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      jest.spyOn(global, "setTimeout").mockImplementation((fn: any, delay?: number) => {
+        if ((delay ?? 0) > 0) capturedDelays.push(delay ?? 0);
+        fn();
+        return 0 as unknown as NodeJS.Timeout;
+      });
+
+      const batcher = new TransactionBatcher<string>({
+        maxConcurrency: 1,
+        batchSize: 10,
+        retryInterval: 20_000, // 20s base — well above the 30s cap after one doubling
+        backoffMultiplier: 2,
+        maxJitter: MAX_JITTER,
+        maxRetries: 2,
+        jitterMode: "additive",
+      });
+
+      // attempt 0: exponential = min(30000, 20000 * 2^0) = 20000; delay = 20000 + 0.5*50 = 20025
+      // attempt 1: exponential = min(30000, 20000 * 2^1) = 30000 (capped); delay = 30000 + 0.5*50 = 30025
+      let att = 0;
+      const task: TransactionTask<string> = () => {
+        if (att < 2) { att++; return Promise.reject(new Error("t")); }
+        att++;
+        return Promise.resolve("ok");
+      };
+      await batcher.run([task]);
+
+      expect(capturedDelays).toHaveLength(2);
+      expect(capturedDelays[0]).toBeCloseTo(20_000 + RAND * MAX_JITTER, 5);
+      expect(capturedDelays[1]).toBeCloseTo(30_000 + RAND * MAX_JITTER, 5); // capped
+    }, 10_000);
+
+    it("full mode: cap applies (delay = rand * 30000 at high attempt)", async () => {
+      const capturedDelays: number[] = [];
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      jest.spyOn(global, "setTimeout").mockImplementation((fn: any, delay?: number) => {
+        if ((delay ?? 0) > 0) capturedDelays.push(delay ?? 0);
+        fn();
+        return 0 as unknown as NodeJS.Timeout;
+      });
+
+      const batcher = new TransactionBatcher<string>({
+        maxConcurrency: 1,
+        batchSize: 10,
+        retryInterval: 20_000,
+        backoffMultiplier: 2,
+        maxJitter: MAX_JITTER,
+        maxRetries: 2,
+        jitterMode: "full",
+      });
+
+      // attempt 0: exponential = min(30000, 20000) = 20000; delay = RAND * 20000 = 10000
+      // attempt 1: exponential = min(30000, 40000) = 30000 (capped); delay = RAND * 30000 = 15000
+      let att = 0;
+      const task: TransactionTask<string> = () => {
+        if (att < 2) { att++; return Promise.reject(new Error("t")); }
+        att++;
+        return Promise.resolve("ok");
+      };
+      await batcher.run([task]);
+
+      expect(capturedDelays).toHaveLength(2);
+      expect(capturedDelays[0]).toBeCloseTo(RAND * 20_000, 5);
+      expect(capturedDelays[1]).toBeCloseTo(RAND * 30_000, 5); // capped
+    }, 10_000);
+
+    it("default mode (no jitterMode) is additive and existing delay values unchanged", async () => {
+      // This confirms the default matches the pre-existing additive behaviour
+      const capturedDelays: number[] = [];
+      const originalSetTimeout = global.setTimeout;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const spy = jest.spyOn(global, "setTimeout").mockImplementation((fn: any, delay?: number) => {
+        if ((delay ?? 0) > 0) capturedDelays.push(delay ?? 0);
+        return originalSetTimeout(fn, delay);
+      });
+
+      const batcher = new TransactionBatcher<string>({
+        maxConcurrency: 1,
+        batchSize: 10,
+        retryInterval: BASE,
+        backoffMultiplier: MULTIPLIER,
+        maxJitter: MAX_JITTER,
+        maxRetries: 2,
+        // no jitterMode — should default to "additive"
+      });
+
+      let att = 0;
+      const task: TransactionTask<string> = () => {
+        if (att < 2) { att++; return Promise.reject(new Error("t")); }
+        att++;
+        return Promise.resolve("ok");
+      };
+      await batcher.run([task]);
+      spy.mockRestore();
+
+      // attempt 0: 100 + 0.5*50 = 125; attempt 1: 200 + 0.5*50 = 225
+      expect(capturedDelays[0]).toBeCloseTo(exponentialAt(0) + RAND * MAX_JITTER, 5);
+      expect(capturedDelays[1]).toBeCloseTo(exponentialAt(1) + RAND * MAX_JITTER, 5);
+    }, 10_000);
+  });
 });

@@ -9,6 +9,44 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-20 — feat/batcher-jitter-mode (issue #46: jitterMode "full" — additive jitter by default, full jitter available)
+
+#### Changes
+- **`src/transactionBatcher.ts`** — new optional `jitterMode?: "additive" | "full"`
+  config field (default `"additive"` so existing behaviour is unchanged):
+  - `"additive"` (default): `exponential + Math.random() * maxJitter` — the
+    existing formula.
+  - `"full"`: `Math.random() * exponential` — a random delay between 0 and the
+    full exponential value; `maxJitter` is not used in this mode. Provides
+    stronger thundering-herd prevention. Both modes cap the exponential component
+    at 30 s.
+  - Header comment updated: "exponential backoff with full jitter" corrected to
+    "additive jitter by default, full jitter available".
+  - `calcBackoff()` now accepts `jitterMode` as a parameter.
+- **`README.md`** — Transaction Batcher section updated: mentions both jitter
+  modes and their trade-off; "full jitter" claim corrected to "additive jitter by
+  default".
+- **`tests/transactionBatcher.test.ts`** — new `jitterMode` describe block: mocks
+  `Math.random` to 0.5 and spies on `setTimeout` to capture the exact delay. Tests
+  cover additive and full mode at attempts 0, 1, 4 (approximating "0, 1, 5"), cap
+  behaviour for both modes, and the default-equals-additive invariant.
+- **`docs/claims-audit.md`** — row 24 corrected (was "full jitter"); rows 66–67
+  added for the full-mode and default-mode tests.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #46
+
+---
+
 ### 2026-12-19 — fix/lru-has-recency-semantics (issue #89: pin and document LRUCache recency semantics)
 
 #### Changes

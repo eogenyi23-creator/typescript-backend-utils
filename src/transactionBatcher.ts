@@ -15,7 +15,9 @@
  * Features:
  * - Generic over the submission result type T
  * - Configurable maxConcurrency, batchSize, maxRetries, backoff
- * - Exponential backoff with full jitter (thundering-herd prevention)
+ * - Exponential backoff with additive jitter by default, full jitter available
+ *   (see `jitterMode` config option; additive jitter = exponential + random(0,
+ *   maxJitter); full jitter = random(0, exponential))
  * - AbortSignal support for cancellation
  * - Per-task status tracking (pending / fulfilled / rejected)
  * - `submitWithResults()` helper for typed split of fulfilled vs rejected
@@ -35,6 +37,14 @@ export interface TransactionBatcherConfig {
   backoffMultiplier?: number;
   /** Maximum random jitter added to backoff in ms (default: 200) */
   maxJitter?: number;
+  /**
+   * Jitter strategy for the backoff calculation (default: `"additive"`).
+   *
+   * - `"additive"` — delay = exponential + Math.random() * maxJitter
+   * - `"full"`     — delay = Math.random() * exponential (maxJitter is ignored;
+   *                  the full exponential range is used as the jitter window)
+   */
+  jitterMode?: "additive" | "full";
 }
 
 export type TransactionStatus = "pending" | "fulfilled" | "rejected";
@@ -72,17 +82,26 @@ export type TransactionTask<T> = () => Promise<T>;
 // ---------------------------------------------------------------------------
 
 /**
- * Calculates exponential backoff with full jitter.
- * Full jitter prevents thundering-herd re-submission after fee spikes.
+ * Calculates exponential backoff with configurable jitter.
+ *
+ * - `"additive"` (default): exponential + Math.random() * maxJitter
+ * - `"full"`: Math.random() * exponential (thundering-herd prevention;
+ *   maxJitter is not used in this mode)
+ *
+ * Both modes cap the exponential component at 30 s.
  */
 function calcBackoff(
   attempt: number,
   baseMs: number,
   multiplier: number,
   maxJitter: number,
+  jitterMode: "additive" | "full" = "additive",
   cap = 30_000
 ): number {
   const exponential = Math.min(cap, baseMs * Math.pow(multiplier, attempt));
+  if (jitterMode === "full") {
+    return Math.random() * exponential;
+  }
   return exponential + Math.random() * maxJitter;
 }
 
@@ -130,6 +149,7 @@ export class TransactionBatcher<T> {
       maxRetries: 3,
       backoffMultiplier: 2,
       maxJitter: 200,
+      jitterMode: "additive",
       ...config,
     };
   }
@@ -253,7 +273,7 @@ export class TransactionBatcher<T> {
     const record = this.liveRecords.get(id);
     if (!record) return;
 
-    const { maxRetries, retryInterval, backoffMultiplier, maxJitter } = this.config;
+    const { maxRetries, retryInterval, backoffMultiplier, maxJitter, jitterMode } = this.config;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       if (signal?.aborted) {
@@ -273,7 +293,7 @@ export class TransactionBatcher<T> {
           record.error = err instanceof Error ? err : new Error(String(err));
           return;
         }
-        const backoffMs = calcBackoff(attempt, retryInterval, backoffMultiplier, maxJitter);
+        const backoffMs = calcBackoff(attempt, retryInterval, backoffMultiplier, maxJitter, jitterMode);
         try {
           await sleep(backoffMs, signal);
         } catch {
