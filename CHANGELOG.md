@@ -9,6 +9,48 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-19 — test/redis-idempotency-integration (issue #86: real-Redis coverage for RedisIdempotencyStore)
+
+#### Changes
+- **`tests/integration/redis.test.ts`** — new
+  `RedisIdempotencyStore — real Redis` block, using the file's existing skip
+  guard (skipped with a clear message when `REDIS_URL` is unset) and a
+  per-run unique event-id helper so runs never share idempotency keys:
+  - two `RedisIdempotencyStore` instances over separate Redis clients sharing
+    one server race `hasAndMark()` for the same event id — exactly one of the
+    two concurrent calls is accepted, later calls from either instance are
+    duplicates, and `has()` agrees from both clients (real `SET NX EX`
+    atomicity, no TOCTOU between check and set);
+  - the written key's TTL (read via `TTL`) lies in
+    `[ttlSeconds - 1, ttlSeconds]`;
+  - with a 1 s TTL the key is gone after expiry and the event id is
+    processable again (`hasAndMark()` returns "fresh" a second time);
+  - a store with `keyPrefix: "relay-a:idempotency:"` keeps a keyspace
+    disjoint from the default `horizon:idempotency:` store — same event id
+    is fresh under the custom prefix, and both keys coexist on the server.
+  All four cases were executed against a real Redis 7 (`redis:7-alpine`
+  container) and passed; they also run in CI's `redis:7` service container.
+- **`docs/claims-audit.md`** — rows 66–68 added for the cross-client NX race,
+  the EX TTL range/expiry, and custom-prefix isolation (row 35's unit-mock
+  coverage of `SET NX EX` is unchanged); live-evidence row L7 records the
+  real-Redis verification and where it ran.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all unit tests passed, integration skipped (no REDIS_URL)
+REDIS_URL=redis://localhost:6379 npm run test:integration
+                         → 10 passed, 0 failed (6 pre-existing + 4 new)
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → 66 rows validated ✓
+```
+
+Closes #86
+
+---
+
 ### 2026-12-02 — feat/wasm-soroban-section-parser (issue #58: detect Soroban contracts by reading custom sections)
 
 #### Changes
