@@ -230,6 +230,32 @@ function deepClone<T>(value: T): T {
 // L1: In-Memory LRU Cache (stores StoredEntry<unknown>)
 // ---------------------------------------------------------------------------
 
+/**
+ * In-memory LRU cache with per-entry wall-clock expiry.
+ *
+ * ## Recency semantics (single, documented rule)
+ *
+ * A "use" is any operation that touches an entry as a cached value, and every
+ * use moves the entry to the most-recently-used (MRU) position:
+ *
+ * - `get(key)` — reads the entry **and** refreshes recency.
+ * - `has(key)` — probes for the entry **and** refreshes recency. A probe is a
+ *   use: workloads that mix `has()` checks with `get()` reads protect the
+ *   probed entries from eviction the same way reads do.
+ * - `set(key, value)` — writes/overwrites the entry and refreshes recency.
+ * - `peek(key)` — reads the entry **without** refreshing recency. Use it when
+ *   inspection must not influence the eviction order.
+ * - `delete(key)` — removes the entry; never refreshes recency.
+ *
+ * When the cache is at capacity, `set()` evicts the least-recently-used entry,
+ * where "least recently used" means least recently touched by `get`, `has`, or
+ * `set` — `peek()` deliberately does not count. Any invalidation helper added
+ * to this class later (e.g. a prefix-based `deleteByPrefix`) must follow the
+ * same rule: removal only, never a recency refresh.
+ *
+ * Entries whose wall-clock `expiresAt` has passed are treated as absent by
+ * every read (`get`, `has`, `peek`) and are removed lazily on first touch.
+ */
 export class LRUCache<T> {
   private readonly maxSize: number;
   private readonly store: Map<string, T & { expiresAt: number }> = new Map();
@@ -239,6 +265,7 @@ export class LRUCache<T> {
     this.maxSize = maxSize;
   }
 
+  /** Reads the entry and refreshes its recency (moves it to the MRU position). */
   get(key: string): T | undefined {
     const entry = this.store.get(key);
     if (!entry) return undefined;
@@ -252,6 +279,7 @@ export class LRUCache<T> {
     return deepClone(entry) as T;
   }
 
+  /** Writes/overwrites the entry and refreshes its recency; evicts the LRU entry at capacity. */
   set(key: string, value: T & { expiresAt: number }): void {
     if (this.store.has(key)) this.store.delete(key);
     if (this.store.size >= this.maxSize) {
@@ -261,13 +289,34 @@ export class LRUCache<T> {
     this.store.set(key, value);
   }
 
+  /** Removes the entry. Removal never refreshes recency. */
   delete(key: string): void { this.store.delete(key); }
 
+  /**
+   * Probes for the entry and refreshes its recency, exactly like `get()`.
+   * A probe counts as a use: it protects the entry from LRU eviction the
+   * same way a read does. Expired entries are reported as absent and removed.
+   */
   has(key: string): boolean {
     const entry = this.store.get(key);
     if (!entry) return false;
     if (Date.now() > entry.expiresAt) { this.store.delete(key); return false; }
+    // Move to end (MRU) — same touch semantics as get()
+    this.store.delete(key);
+    this.store.set(key, entry);
     return true;
+  }
+
+  /**
+   * Reads the entry **without** refreshing its recency — a non-touching peek.
+   * Use this when inspection must not influence eviction order. Expired
+   * entries are reported as absent and removed lazily.
+   */
+  peek(key: string): T | undefined {
+    const entry = this.store.get(key);
+    if (!entry) return undefined;
+    if (Date.now() > entry.expiresAt) { this.store.delete(key); return undefined; }
+    return deepClone(entry) as T;
   }
 
   get size(): number { return this.store.size; }

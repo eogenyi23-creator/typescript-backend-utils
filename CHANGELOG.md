@@ -9,45 +9,43 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-19 — test/redis-idempotency-integration (issue #86: real-Redis coverage for RedisIdempotencyStore)
+### 2026-12-19 — fix/lru-has-recency-semantics (issue #89: pin and document LRUCache recency semantics)
 
 #### Changes
-- **`tests/integration/redis.test.ts`** — new
-  `RedisIdempotencyStore — real Redis` block, using the file's existing skip
-  guard (skipped with a clear message when `REDIS_URL` is unset) and a
-  per-run unique event-id helper so runs never share idempotency keys:
-  - two `RedisIdempotencyStore` instances over separate Redis clients sharing
-    one server race `hasAndMark()` for the same event id — exactly one of the
-    two concurrent calls is accepted, later calls from either instance are
-    duplicates, and `has()` agrees from both clients (real `SET NX EX`
-    atomicity, no TOCTOU between check and set);
-  - the written key's TTL (read via `TTL`) lies in
-    `[ttlSeconds - 1, ttlSeconds]`;
-  - with a 1 s TTL the key is gone after expiry and the event id is
-    processable again (`hasAndMark()` returns "fresh" a second time);
-  - a store with `keyPrefix: "relay-a:idempotency:"` keeps a keyspace
-    disjoint from the default `horizon:idempotency:` store — same event id
-    is fresh under the custom prefix, and both keys coexist on the server.
-  All four cases were executed against a real Redis 7 (`redis:7-alpine`
-  container) and passed; they also run in CI's `redis:7` service container.
-- **`docs/claims-audit.md`** — rows 66–68 added for the cross-client NX race,
-  the EX TTL range/expiry, and custom-prefix isolation (row 35's unit-mock
-  coverage of `SET NX EX` is unchanged); live-evidence row L7 records the
-  real-Redis verification and where it ran.
+- **`src/contractCache.ts`** — `LRUCache` now has a single, documented
+  recency rule. `has()` refreshes recency exactly like `get()`: after the
+  wall-clock expiry check it deletes and re-sets the entry, moving it to the
+  MRU position, so a probe counts as a use and protects the entry from
+  eviction. Previously `has()` only inspected the map and left the entry at
+  its old recency position, so mixed `has()`/`get()` workloads could evict
+  entries the probe traffic was implicitly protecting. Added
+  `LRUCache.peek(key)` — a read that deliberately does not refresh recency
+  (returns a deep clone, treats expired entries as absent and removes them
+  lazily). The `LRUCache` class doc now states which operations count as a
+  use (`get`, `has`, `set`), which do not (`peek`, `delete`), and requires any
+  future invalidation helper (e.g. a prefix-based `deleteByPrefix`) to stay
+  consistent with that rule: removal only, never a recency refresh.
+- **`tests/contractCache.test.ts`** — new tests pin the rule at the eviction
+  boundary: fill to capacity, probe one cold entry with `has()`, insert past
+  capacity and assert the unprobed neighbour was evicted; the mirrored test
+  asserts `peek()` does not protect the cold entry. Also covers `peek()`
+  deep-clone isolation and `has()` treating expired entries as absent.
+- **`README.md`** — Contract State Cache section now states the touch rule
+  (`get`/`has`/`set` refresh recency; `peek()` does not).
+- **`docs/claims-audit.md`** — rows 64–65 added for the `has()` recency
+  refresh and the non-refreshing `peek()`.
 
 #### Verification
 ```
 npm run lint             → exit 0
 npm run build            → exit 0
 npm test                 → all unit tests passed, integration skipped (no REDIS_URL)
-REDIS_URL=redis://localhost:6379 npm run test:integration
-                         → 10 passed, 0 failed (6 pre-existing + 4 new)
 npm run check:examples   → exit 0
 npm run check:readme-examples → all snippet(s) matched ✓
-npm run check:claims     → 66 rows validated ✓
+npm run check:claims     → 65 rows validated ✓
 ```
 
-Closes #86
+Closes #89
 
 ---
 
