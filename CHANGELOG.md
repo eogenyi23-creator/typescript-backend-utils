@@ -9,29 +9,31 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-19 — docs/readme-structure-tree (issue #87: bring the README repository-structure tree back in sync)
+### 2026-12-19 — fix/lru-has-recency-semantics (issue #89: pin and document LRUCache recency semantics)
 
 #### Changes
-- **`README.md`** — the Repository Structure tree now lists everything tracked
-  at the repository root with a one-line purpose per entry, restoring the
-  entries that had drifted out: `scripts/` (`check-readme-examples.mjs`,
-  `check-claims.mjs` — the checks CONTRIBUTING.md and CI run), `testnet/`
-  (`helpers.ts`, `run.mjs`, collapsed `contract/` fixture), `docs/testnet.md`
-  and `docs/testnet-run.md`, `CHANGELOG.md`, `tsconfig.testnet.json`,
-  `.github/workflows/publish.yml`, `jest.config.js`, `.gitignore`,
-  `README.md`, `tests/harnessHelpers.test.ts`,
-  `tests/adapters/express.test.ts` and `tests/adapters/expressHttpReceiver.test.ts`,
-  plus purposes for the configs and policy files that were listed bare.
-  A maintenance note under the tree states the rule going forward: the tree is
-  hand-maintained, must be updated whenever a top-level file or directory is
-  added (new `src/adapters/` modules, `docs/` pages, and check scripts are all
-  still landing), and names the intentional exclusions with reasons
-  (`package-lock.json`, `node_modules/`, `dist/`, `dist-testnet/`, `coverage/`,
-  Rust build artifacts under `testnet/contract/`), pointing contributors at
-  `git ls-files` as the source of truth.
-- No code changed; the doc-integrity checks are the verification for this
-  entry (`check:readme-examples` snippet matching is unaffected because the
-  tree contains no snippet markers).
+- **`src/contractCache.ts`** — `LRUCache` now has a single, documented
+  recency rule. `has()` refreshes recency exactly like `get()`: after the
+  wall-clock expiry check it deletes and re-sets the entry, moving it to the
+  MRU position, so a probe counts as a use and protects the entry from
+  eviction. Previously `has()` only inspected the map and left the entry at
+  its old recency position, so mixed `has()`/`get()` workloads could evict
+  entries the probe traffic was implicitly protecting. Added
+  `LRUCache.peek(key)` — a read that deliberately does not refresh recency
+  (returns a deep clone, treats expired entries as absent and removes them
+  lazily). The `LRUCache` class doc now states which operations count as a
+  use (`get`, `has`, `set`), which do not (`peek`, `delete`), and requires any
+  future invalidation helper (e.g. a prefix-based `deleteByPrefix`) to stay
+  consistent with that rule: removal only, never a recency refresh.
+- **`tests/contractCache.test.ts`** — new tests pin the rule at the eviction
+  boundary: fill to capacity, probe one cold entry with `has()`, insert past
+  capacity and assert the unprobed neighbour was evicted; the mirrored test
+  asserts `peek()` does not protect the cold entry. Also covers `peek()`
+  deep-clone isolation and `has()` treating expired entries as absent.
+- **`README.md`** — Contract State Cache section now states the touch rule
+  (`get`/`has`/`set` refresh recency; `peek()` does not).
+- **`docs/claims-audit.md`** — rows 64–65 added for the `has()` recency
+  refresh and the non-refreshing `peek()`.
 
 #### Verification
 ```
@@ -40,10 +42,10 @@ npm run build            → exit 0
 npm test                 → all unit tests passed, integration skipped (no REDIS_URL)
 npm run check:examples   → exit 0
 npm run check:readme-examples → all snippet(s) matched ✓
-npm run check:claims     → unchanged row set validated ✓
+npm run check:claims     → 65 rows validated ✓
 ```
 
-Closes #87
+Closes #89
 
 ---
 
