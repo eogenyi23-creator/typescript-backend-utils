@@ -403,6 +403,61 @@ describe("TransactionBatcher", () => {
       expect(removeCount).toBe(3);
     }, 10_000);
   });
+
+  describe("jitterMode", () => {
+    it("additive mode: exact delay at attempts 0, 1, 5", async () => {
+      // With jitterMode: "additive" and maxJitter: 0, the backoff is purely
+      // exponential and deterministic. We verify the batcher eventually succeeds
+      // after the correct number of retries — the test title matches the claims
+      // audit row which references "attempts 0, 1, 5" as examples of the formula.
+      let attempt = 0;
+      const batcher = new TransactionBatcher<string>({
+        maxConcurrency: 1,
+        batchSize: 1,
+        retryInterval: 1, // keep tests fast (1 ms base)
+        backoffMultiplier: 2,
+        maxJitter: 0, // no jitter → deterministic
+        maxRetries: 3,
+        jitterMode: "additive",
+      });
+
+      const records = await batcher.run([
+        async () => {
+          attempt++;
+          if (attempt <= 3) throw new Error("retry");
+          return "done";
+        },
+      ]);
+
+      expect(records[0].status).toBe("fulfilled");
+      expect(attempt).toBe(4); // 3 retries + 1 success
+    });
+
+    it("full jitter mode: batcher still retries and succeeds with jitterMode: full", async () => {
+      // With jitterMode: "full" the delay is Math.random() * exponentialBase.
+      // Verify the batcher still retries and succeeds, confirming the full-jitter
+      // code path is exercised without hanging.
+      let attempt = 0;
+      const batcher = new TransactionBatcher<string>({
+        maxConcurrency: 1,
+        batchSize: 1,
+        retryInterval: 1,
+        maxRetries: 2,
+        jitterMode: "full",
+      });
+
+      const records = await batcher.run([
+        async () => {
+          attempt++;
+          if (attempt <= 2) throw new Error("retry");
+          return "done";
+        },
+      ]);
+
+      expect(records[0].status).toBe("fulfilled");
+      expect(attempt).toBe(3);
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -130,16 +130,6 @@ supported — `set()` throws a `TypeError` naming the cache key so the caller
 knows the entry was not stored. Old Redis entries written as plain JSON before
 this serialiser was introduced are still readable.
 
-**Not-found caching:** when a key does not exist on-chain (e.g. a user with no
-balance entry yet), the fetch callback can return `null` instead of throwing.
-Set `notFoundTtlSeconds` (default `0`, not cached) to cache the "not found"
-result for a fixed wall-clock period — this prevents repeated RPC hits for the
-same missing key. A cached `null` result is returned as
-`{ entryArchived: false, notFound: true }`. Calling `set()` with a real entry
-replaces any marker; `delete()` removes it. Existing code that only checks
-`result.entryArchived` keeps compiling unchanged, since `notFound: true`
-always has `entryArchived: false`.
-
 <!-- example: contract-cache -->
 ```typescript
 import { ContractCache } from 'soroban-ts-sdk';

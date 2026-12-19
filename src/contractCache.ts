@@ -710,18 +710,7 @@ export class ContractCache {
       try {
         const raw = await this._redisGetWithTimeout(cacheKey);
         if (raw !== null && raw !== undefined) {
-          const parsed = deserializeCacheValue<
-            (StoredEntry<T> & { wallClockTtl: number }) | (StoredMarker & { wallClockTtl: number })
-          >(raw);
-
-          // Not-found marker from Redis
-          if ("notFound" in parsed) {
-            // Back-fill L1 so future reads don't hit Redis
-            this.l1.set(cacheKey, { notFound: true, expiresAt: parsed.expiresAt });
-            return { entryArchived: false, notFound: true };
-          }
-
-          const stored = parsed as StoredEntry<T> & { wallClockTtl: number };
+          const stored = deserializeCacheValue<StoredEntry<T> & { wallClockTtl: number }>(raw);
           const liveness = await this._checkLiveness(stored);
           if (liveness === "archived") {
             void this._redisWithTimeout(() => this.redis!.del(cacheKey)).catch(() => {});
@@ -842,13 +831,18 @@ export class ContractCache {
    * Returns `CacheResult<T>`:
    * - `{ entryArchived: false, value: T }` — live value (from cache or fresh fetch)
    * - `ArchivedEntryResult` — entry has expired and was persistent; restore required
-   * - `{ entryArchived: false, notFound: true }` — key does not exist on-chain
-   *   (served from marker cache or directly from fetch returning null)
    *
-   * Temporary entries that have expired on the local liveness check are not
-   * cached and are returned with `{ entryArchived: false, value }` from the
-   * fetch result — the caller receives the fetched value once but it is not
-   * stored, since the entry is gone on-chain.
+   * After calling `fetch()`, the same liveness rule as `_checkLiveness()` is
+   * applied to the freshly-fetched entry using `fetchedAtLedger` as the
+   * reference ledger:
+   * - Persistent and not live (liveUntilLedgerSeq === 0, or fetchedAtLedger >
+   *   liveUntilLedgerSeq) → the entry is stored so a later `get()` can return
+   *   `ArchivedEntryResult`, and this call returns `ArchivedEntryResult`.
+   * - Temporary and not live → the entry is not cached (it is gone on-chain
+   *   and cannot be restored), and this call returns
+   *   `{ entryArchived: false, value: entry.value }` so the caller receives
+   *   the freshly-fetched value even though it is already expired. The entry
+   *   is not cached to avoid serving stale data to future callers.
    */
   async getOrFetch<T>(
     key: ContractStateKey,
@@ -874,54 +868,39 @@ export class ContractCache {
         return { entryArchived: false, value: (rechecked as StoredEntry<T>).value };
       }
 
-      const fetchResult = await fetch();
+      const entry = await fetch();
 
-      // Not found on-chain — cache a marker if notFoundTtlSeconds > 0
-      if (fetchResult === null) {
-        if (this.notFoundTtl > 0) {
-          const expiresAt = Date.now() + this.notFoundTtl * 1000;
-          const marker: StoredMarker = { notFound: true, expiresAt };
-          this.l1.set(cacheKey, marker);
-          if (this.redis) {
-            try {
-              const serialized = serializeCacheValue(
-                { notFound: true, expiresAt, wallClockTtl: this.notFoundTtl },
-                cacheKey
-              );
-              await this._redisSetWithTimeout(cacheKey, serialized, this.notFoundTtl);
-            } catch {
-              // Redis write failures are non-fatal for markers too
-            }
-          }
-        }
-        return { entryArchived: false, notFound: true };
-      }
-
-      // Real entry — apply liveness check using fetchedAtLedger as the reference
-      const { liveUntilLedgerSeq, durability, fetchedAtLedger } = fetchResult;
+      // Apply the same liveness rule as _checkLiveness() to the fetched entry,
+      // using fetchedAtLedger as the reference ledger sequence (the ledger the
+      // RPC returned this data at).
       const isNotLive =
-        liveUntilLedgerSeq === 0 || fetchedAtLedger > liveUntilLedgerSeq;
+        entry.liveUntilLedgerSeq === 0 ||
+        entry.fetchedAtLedger > entry.liveUntilLedgerSeq;
 
-      if (isNotLive && durability === "persistent") {
-        // Archived persistent entry — store it so get() can return ArchivedEntryResult
-        await this.set(key, fetchResult);
+      if (isNotLive && entry.durability === "persistent") {
+        // Store the archived entry so a later get() can return ArchivedEntryResult
+        // instead of a plain miss.  set() handles liveUntilLedgerSeq === 0 for
+        // persistent entries by using the fallback TTL.
+        await this.set(key, entry);
         return {
           entryArchived: true,
-          liveUntilLedgerSeq,
+          liveUntilLedgerSeq: entry.liveUntilLedgerSeq,
           durability: "persistent",
           contractId: key.contractId,
           storageKey: key.storageKey,
-        };
+        } satisfies ArchivedEntryResult;
       }
 
-      if (isNotLive && durability === "temporary") {
-        // Expired temporary entry — return value but do NOT cache (gone on-chain)
-        return { entryArchived: false, value: fetchResult.value };
+      if (isNotLive && entry.durability === "temporary") {
+        // Temporary entries that are already expired are gone on-chain.
+        // Do not cache them — there is no restore path and future callers
+        // should not receive stale data from the cache.
+        return { entryArchived: false, value: entry.value };
       }
 
-      // Live entry — cache and return
-      await this.set(key, fetchResult);
-      return { entryArchived: false, value: fetchResult.value };
+      // Entry is live — store and return.
+      await this.set(key, entry);
+      return { entryArchived: false, value: entry.value };
     }) as Promise<CacheResult<T>>;
   }
 

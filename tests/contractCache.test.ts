@@ -20,7 +20,7 @@ import {
   ContractStateKey,
   SorobanEntryResult,
   ContractCacheConfig,
-  NotFoundResult,
+  ArchivedEntryResult,
 } from "../src/contractCache.js";
 
 // ---------------------------------------------------------------------------
@@ -521,6 +521,133 @@ describe("ContractCache — getOrFetch", () => {
 
     expect(fetchCount).toBe(1);
   });
+
+  // -------------------------------------------------------------------------
+  // Issue #61: getOrFetch must check liveness of the freshly-fetched entry
+  // -------------------------------------------------------------------------
+
+  it("returns ArchivedEntryResult when fetch returns a persistent entry with liveUntilLedgerSeq === 0", async () => {
+    const tracker = new LedgerSequenceTracker(async () => 900);
+    tracker.seed(900);
+    const cache = new ContractCache({}, null, tracker);
+
+    const result = await cache.getOrFetch(makeKey("CARCH", "k"), async () =>
+      makeEntry("archived-value", {
+        liveUntilLedgerSeq: 0, // RPC signals already not live
+        durability: "persistent",
+        fetchedAtLedger: 900,
+      })
+    );
+
+    expect(result.entryArchived).toBe(true);
+    const archived = result as ArchivedEntryResult;
+    expect(archived.liveUntilLedgerSeq).toBe(0);
+    expect(archived.durability).toBe("persistent");
+    expect(archived.contractId).toBe("CARCH");
+    expect(archived.storageKey).toBe("k");
+  });
+
+  it("returns ArchivedEntryResult when fetch returns a persistent entry already past its liveUntilLedgerSeq at fetchedAtLedger", async () => {
+    const tracker = new LedgerSequenceTracker(async () => 950);
+    tracker.seed(950);
+    const cache = new ContractCache({}, null, tracker);
+
+    // fetchedAtLedger (950) > liveUntilLedgerSeq (900) → already expired at fetch time
+    const result = await cache.getOrFetch(makeKey("CPAST", "s"), async () =>
+      makeEntry("stale-value", {
+        liveUntilLedgerSeq: 900,
+        durability: "persistent",
+        fetchedAtLedger: 950,
+      })
+    );
+
+    expect(result.entryArchived).toBe(true);
+    const archived = result as ArchivedEntryResult;
+    expect(archived.liveUntilLedgerSeq).toBe(900);
+    expect(archived.durability).toBe("persistent");
+  });
+
+  it("returns value (not ArchivedEntryResult) when fetch returns a temporary entry with liveUntilLedgerSeq === 0", async () => {
+    const tracker = new LedgerSequenceTracker(async () => 900);
+    tracker.seed(900);
+    const cache = new ContractCache({}, null, tracker);
+
+    const result = await cache.getOrFetch(makeKey("CTMP", "expired"), async () =>
+      makeEntry("temp-gone", {
+        liveUntilLedgerSeq: 0,
+        durability: "temporary",
+        fetchedAtLedger: 900,
+      })
+    );
+
+    // Temporary expired entries: return the value but do NOT cache it
+    expect(result.entryArchived).toBe(false);
+    expect((result as { entryArchived: false; value: string }).value).toBe("temp-gone");
+    // The entry must NOT be cached so future callers also get a fresh fetch
+    expect(cache.l1Size).toBe(0);
+  });
+
+  it("returns value (not ArchivedEntryResult) when fetch returns a temporary entry already past liveUntilLedgerSeq at fetchedAtLedger", async () => {
+    const tracker = new LedgerSequenceTracker(async () => 950);
+    tracker.seed(950);
+    const cache = new ContractCache({}, null, tracker);
+
+    const result = await cache.getOrFetch(makeKey("CTMP2", "past"), async () =>
+      makeEntry("temp-past", {
+        liveUntilLedgerSeq: 900, // fetchedAtLedger 950 > 900
+        durability: "temporary",
+        fetchedAtLedger: 950,
+      })
+    );
+
+    expect(result.entryArchived).toBe(false);
+    expect((result as { entryArchived: false; value: string }).value).toBe("temp-past");
+    expect(cache.l1Size).toBe(0); // not cached
+  });
+
+  it("returns live entry unchanged when fetch returns a live entry", async () => {
+    const tracker = new LedgerSequenceTracker(async () => 900);
+    tracker.seed(900);
+    const cache = new ContractCache({}, null, tracker);
+
+    const result = await cache.getOrFetch(makeKey("CLIVE", "k"), async () =>
+      makeEntry("live-value", {
+        liveUntilLedgerSeq: 1000,
+        durability: "persistent",
+        fetchedAtLedger: 900,
+      })
+    );
+
+    expect(result.entryArchived).toBe(false);
+    expect((result as { entryArchived: false; value: string }).value).toBe("live-value");
+    expect(cache.l1Size).toBe(1); // cached
+  });
+
+  it("concurrent callers through the stampede lock all receive the same archived result", async () => {
+    const tracker = new LedgerSequenceTracker(async () => 900);
+    tracker.seed(900);
+    const cache = new ContractCache({}, null, tracker);
+    let fetchCount = 0;
+
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        cache.getOrFetch(makeKey("CSTAMP", "arch"), async () => {
+          fetchCount++;
+          await new Promise((r) => setTimeout(r, 10));
+          return makeEntry("archived-concurrent", {
+            liveUntilLedgerSeq: 0,
+            durability: "persistent",
+            fetchedAtLedger: 900,
+          });
+        })
+      )
+    );
+
+    expect(fetchCount).toBe(1);
+    results.forEach((r) => {
+      expect(r.entryArchived).toBe(true);
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -809,155 +936,5 @@ describe("ContractCache — BigInt/Uint8Array/Date value types", () => {
     await expect(
       cache.set(key, makeEntry(badValue, { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }))
     ).rejects.toThrow(/soroban:CBAD:fn-value/);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// ContractCache — negative caching (notFoundTtlSeconds)
-// ---------------------------------------------------------------------------
-
-describe("ContractCache — negative caching (notFoundTtlSeconds)", () => {
-  let tracker: LedgerSequenceTracker;
-
-  beforeEach(() => {
-    tracker = new LedgerSequenceTracker(async () => 900);
-    tracker.seed(900);
-  });
-
-  it("marker cached and served from L1 — fetch not called twice", async () => {
-    const cache = new ContractCache(
-      { notFoundTtlSeconds: 60 },
-      null,
-      tracker
-    );
-    let fetchCount = 0;
-    const key = makeKey("CNOTFOUND", "user1");
-
-    const first = await cache.getOrFetch(key, async () => { fetchCount++; return null; });
-    expect(first).toEqual({ entryArchived: false, notFound: true });
-    expect(fetchCount).toBe(1);
-
-    // Second call: marker should be served from L1 without calling fetch
-    const second = await cache.getOrFetch(key, async () => { fetchCount++; return null; });
-    expect(second).toEqual({ entryArchived: false, notFound: true });
-    expect(fetchCount).toBe(1); // fetch was not called again
-  });
-
-  it("marker served from Redis after L1 clear", async () => {
-    const redis = new MockRedis();
-    const cache = new ContractCache(
-      { notFoundTtlSeconds: 60, avgLedgerCloseSecs: 5 },
-      redis as never,
-      tracker
-    );
-    const key = makeKey("CNFREDIS", "user2");
-    let fetchCount = 0;
-
-    // Populate the marker
-    await cache.getOrFetch(key, async () => { fetchCount++; return null; });
-    expect(fetchCount).toBe(1);
-
-    // Clear L1 — next read must come from Redis
-    cache.clearL1();
-    const result = await cache.getOrFetch(key, async () => { fetchCount++; return null; });
-    expect(result).toEqual({ entryArchived: false, notFound: true });
-    expect(fetchCount).toBe(1); // Redis served the marker
-  });
-
-  it("marker expires after notFoundTtlSeconds (fake timers)", async () => {
-    jest.useFakeTimers();
-    const cache = new ContractCache(
-      { notFoundTtlSeconds: 10 },
-      null,
-      tracker
-    );
-    const key = makeKey("CNFTTL", "user3");
-    let fetchCount = 0;
-
-    await cache.getOrFetch(key, async () => { fetchCount++; return null; });
-    expect(fetchCount).toBe(1);
-
-    // Advance time past the TTL
-    jest.advanceTimersByTime(11_000);
-
-    // Marker should be expired; fetch should be called again
-    const result = await cache.getOrFetch(key, async () => { fetchCount++; return null; });
-    expect(result).toEqual({ entryArchived: false, notFound: true });
-    expect(fetchCount).toBe(2);
-
-    jest.useRealTimers();
-  });
-
-  it("set() with a real entry replaces a not-found marker", async () => {
-    const cache = new ContractCache(
-      { notFoundTtlSeconds: 60 },
-      null,
-      tracker
-    );
-    const key = makeKey("CNFREPLACED", "user4");
-
-    // Store a not-found marker
-    await cache.getOrFetch(key, async () => null);
-    const afterMarker = await cache.getOrFetch(key, async () => null);
-    expect((afterMarker as NotFoundResult).notFound).toBe(true);
-
-    // Now set a real entry — it should replace the marker
-    await cache.set(key, makeEntry("real-value", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }));
-
-    let fetchCalled = false;
-    const result = await cache.getOrFetch(key, async () => { fetchCalled = true; return null; });
-    expect(result).toEqual({ entryArchived: false, value: "real-value" });
-    expect(fetchCalled).toBe(false);
-  });
-
-  it("concurrent callers coalesced onto one fetch when marker not yet cached", async () => {
-    const cache = new ContractCache(
-      { notFoundTtlSeconds: 60 },
-      null,
-      tracker
-    );
-    const key = makeKey("CNFCOALESCE", "user5");
-    let fetchCount = 0;
-
-    const results = await Promise.all(
-      Array.from({ length: 5 }, () =>
-        cache.getOrFetch(key, async () => {
-          fetchCount++;
-          await new Promise((r) => setTimeout(r, 10));
-          return null;
-        })
-      )
-    );
-
-    expect(fetchCount).toBe(1);
-    results.forEach((r) => {
-      expect(r).toEqual({ entryArchived: false, notFound: true });
-    });
-  });
-
-  it("default (notFoundTtlSeconds: 0) does not cache the not-found result", async () => {
-    const cache = new ContractCache({}, null, tracker); // default: notFoundTtlSeconds = 0
-    const key = makeKey("CNFNOSTORE", "user6");
-    let fetchCount = 0;
-
-    const first = await cache.getOrFetch(key, async () => { fetchCount++; return null; });
-    expect(first).toEqual({ entryArchived: false, notFound: true });
-    expect(fetchCount).toBe(1);
-
-    // Second call: no marker cached, fetch must be called again
-    await cache.getOrFetch(key, async () => { fetchCount++; return null; });
-    expect(fetchCount).toBe(2);
-  });
-
-  it("existing entryArchived check still compiles — NotFoundResult has entryArchived: false", () => {
-    // Type-level test: CacheResult<string> must be assignable to shapes that
-    // only check entryArchived, since NotFoundResult.entryArchived is false.
-    const result: { entryArchived: false; notFound: true } = {
-      entryArchived: false,
-      notFound: true,
-    };
-    // This must compile without errors
-    expect(result.entryArchived).toBe(false);
-    expect(result.notFound).toBe(true);
   });
 });

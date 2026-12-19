@@ -9,31 +9,33 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-21 — feat/contract-cache-negative-caching (issue #62: negative caching — cache "entry does not exist" results)
+### 2026-12-21 — fix/contract-cache-getorfetch-archived (issue #61: getOrFetch returns an already-archived entry as live)
 
 #### Changes
-- **`src/contractCache.ts`** — `getOrFetch()` now accepts a fetch callback that
-  returns `SorobanEntryResult<T> | null`. Returning `null` signals "not found
-  on-chain". New `ContractCacheConfig.notFoundTtlSeconds?: number` (default `0`,
-  not cached). When greater than `0`, `getOrFetch()` stores a `StoredMarker`
-  (`{ notFound: true, expiresAt }`) in L1 and Redis for that many seconds so
-  repeated calls for a non-existent key skip the RPC node. `get()` detects the
-  marker and returns `NotFoundResult`. `set()` with a real entry overwrites any
-  marker; `delete()` removes it. Expiry is wall-clock only. The new
-  `NotFoundResult` interface (`{ entryArchived: false; notFound: true }`) is a
-  third member of `CacheResult<T>`; existing callers that only check
-  `result.entryArchived` keep compiling unchanged.
-- **`src/index.ts`** — exports `NotFoundResult`.
-- **`tests/contractCache.test.ts`** — `NotFoundResult` added to imports;
-  new describe block `ContractCache — negative caching (notFoundTtlSeconds)`
-  with 7 tests: marker cached and served from L1; marker served from Redis after
-  L1 clear; expiry after TTL (fake timers); `set()` replacing a marker;
-  concurrent callers coalesced; default `0` not caching; type-level assertion
-  that `NotFoundResult.entryArchived` is `false`.
-- **`README.md`** — Contract State Cache section now documents `notFoundTtlSeconds`
-  and the `NotFoundResult` shape, with a note that existing
-  `result.entryArchived` checks compile unchanged.
-- **`docs/claims-audit.md`** — rows 71–76 added.
+- **`src/contractCache.ts`** — `getOrFetch()` now applies the same liveness
+  rule as `_checkLiveness()` to the freshly-fetched entry before returning.
+  Previously the method always returned `{ entryArchived: false, value }` after
+  a fetch, even when the RPC-returned entry had `liveUntilLedgerSeq === 0` or
+  `fetchedAtLedger > liveUntilLedgerSeq`, meaning the caller was told the entry
+  was live when it was already archived. Now:
+  - **Persistent and not live** (`liveUntilLedgerSeq === 0` or
+    `fetchedAtLedger > liveUntilLedgerSeq`): the entry is stored so a later
+    `get()` returns `ArchivedEntryResult`, and this call returns
+    `ArchivedEntryResult` immediately.
+  - **Temporary and not live**: the entry is not cached (it is gone on-chain
+    with no restore path), and the value is returned with
+    `{ entryArchived: false }` so the caller still receives the freshly-fetched
+    data. The absence of caching prevents serving stale data to future callers.
+  - **Live entry**: unchanged — stored and returned as before.
+  The method doc comment is updated to explain both behaviours explicitly.
+- **`tests/contractCache.test.ts`** — added `ArchivedEntryResult` to the import;
+  six new tests added in the `ContractCache — getOrFetch` describe block:
+  persistent with `liveUntilLedgerSeq: 0`, persistent with
+  `liveUntilLedgerSeq < fetchedAtLedger`, temporary in both expired cases,
+  a live entry (unchanged result), and concurrent callers through the stampede
+  lock all receiving the same archived result.
+- **`docs/claims-audit.md`** — rows 5 and 7 updated to mention `getOrFetch()`;
+  four new rows added (71–74).
 
 #### Verification
 ```
@@ -45,61 +47,7 @@ npm run check:readme-examples → all snippet(s) matched ✓
 npm run check:claims     → rows validated ✓
 ```
 
-Closes #62
-
----
-
-### 2026-12-21 — fix/contract-cache-bigint-serializer (issue #60: BigInt/Uint8Array/Date values lose the clone and silently skip Redis)
-
-#### Changes
-- **`src/contractCache.ts`** — replaced the `JSON.parse(JSON.stringify(value))`
-  round-trip in `deepClone()` and the bare `JSON.stringify`/`JSON.parse` calls
-  in `set()` and `get()` with a tagged serialiser that handles `BigInt`
-  (tagged `{"$bigint":"…"}`), `Uint8Array`/`Buffer` (tagged
-  `{"$uint8array":"…"}`), and `Date` (tagged `{"$date":"…"}`). New exports:
-  `serializeCacheValue(value, cacheKey)` — serialises and validates, throwing a
-  `TypeError` naming `cacheKey` for unsupported types (functions, class
-  instances, symbols, circular references); `deserializeCacheValue<T>(raw)` —
-  deserialises and restores the tagged types. The `cacheReplacer` and
-  `cacheReviver` functions are internal. `deepClone()` now delegates to the
-  serialiser so BigInt/Uint8Array/Date values also survive the L1 deep-clone
-  that prevents mutation. Plain JSON strings written by old code (before this
-  serialiser) remain readable — the reviver passes untagged values through
-  unchanged. `set()` now calls `serializeCacheValue` before writing to either
-  tier so an unsupported type is caught early with a clear error naming the
-  cache key; previously the `JSON.stringify` in the Redis branch sat in an
-  empty `catch` and silently swallowed the `TypeError`.
-- **`src/index.ts`** — exports `serializeCacheValue` and `deserializeCacheValue`.
-- **`tests/contractCache.test.ts`** — `serializeCacheValue`/`deserializeCacheValue`
-  added to imports; two new describe blocks added:
-  - `serializeCacheValue / deserializeCacheValue` — 9 unit tests covering
-    round-trips of plain string, BigInt, negative BigInt, Uint8Array, Date,
-    nested object with all three, nested array of BigInt, TypeError for
-    function/circular, and back-compat with old untagged JSON.
-  - `ContractCache — BigInt/Uint8Array/Date value types` — 4 integration-style
-    tests: nested BigInt/Uint8Array/Date survives L1 get; mutating the returned
-    clone does not change the cache; full round-trip through a fake Redis;
-    `set()` throws TypeError naming the key for an unserialisable value.
-- **`tests/integration/redis.test.ts`** — added
-  `round-trips a BigInt value through real Redis` test to the
-  `ContractCache — real Redis` block: writes a value containing BigInt,
-  Uint8Array, and Date via one cache instance, then reads it back via a second
-  instance with an empty L1, asserting all three types are restored correctly.
-- **`README.md`** — Contract State Cache section now documents the supported
-  value types and the behaviour for unsupported types.
-- **`docs/claims-audit.md`** — rows 67–70 added; live-evidence row L8 added.
-
-#### Verification
-```
-npm run lint             → exit 0
-npm run build            → exit 0
-npm test                 → all tests pass
-npm run check:examples   → exit 0
-npm run check:readme-examples → all snippet(s) matched ✓
-npm run check:claims     → rows validated ✓
-```
-
-Closes #60
+Closes #61
 
 ---
 
