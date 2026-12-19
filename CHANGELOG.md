@@ -9,6 +9,37 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-20 — fix/batcher-config-validation (issue #43: reject invalid config)
+
+#### Changes
+- **`src/transactionBatcher.ts`** — new `validateConfig()` function called at the
+  end of the constructor. Validates all six config fields and throws a `TypeError`
+  that names the offending field: `batchSize` and `maxConcurrency` must be integers
+  ≥ 1; `retryInterval` a finite number ≥ 0; `maxRetries` an integer ≥ 0;
+  `backoffMultiplier` a finite number ≥ 1; `maxJitter` a finite number ≥ 0.
+  Previously `batchSize: 0` caused an infinite loop in `run()` and `batchSize: NaN`
+  left tasks in `liveRecords` as pending, leaking memory and causing `getStatus()`
+  to report stale pending records.
+- **`tests/transactionBatcher.test.ts`** — 36 new tests under `config validation`:
+  one or more bad values (0, negative, NaN, Infinity, non-integer, string) per field,
+  plus the accepted boundary value for each, and the README example config
+  `{ maxConcurrency: 5, batchSize: 10, retryInterval: 1000 }`.
+- **`docs/claims-audit.md`** — rows 66–71 added, one per validated field.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #43
+
+---
+
 ### 2026-12-19 — fix/lru-has-recency-semantics (issue #89: pin and document LRUCache recency semantics)
 
 #### Changes
