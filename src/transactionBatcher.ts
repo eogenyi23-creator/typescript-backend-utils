@@ -218,7 +218,8 @@ export class TransactionBatcher<T> {
       evaluate: () => "success",
       ...config,
     };
-    validateConfig(this.config);
+    const { shouldRetry: _sr, evaluate: _ev, jitterMode: _jm, ...validatable } = this.config;
+    validateConfig(validatable);
   }
 
   private nextId(): string {
