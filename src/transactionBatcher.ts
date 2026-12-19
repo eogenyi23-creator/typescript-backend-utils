@@ -9,20 +9,27 @@
  * - Soroban transactions must be submitted individually (no batch endpoint).
  * - Network congestion and surge pricing mean transactions can fail
  *   transiently (status: FAILED, error: txInsufficientFee).
+ * - `server.sendTransaction()` does not throw on network refusals — it resolves
+ *   with a status field (PENDING, TRY_AGAIN_LATER, ERROR, DUPLICATE). Use the
+ *   `evaluate` callback to classify resolved values, and `shouldRetry` to
+ *   control which thrown errors trigger a retry.
  * - This batcher handles the concurrency and retry plumbing so you can
  *   focus on building your transaction envelopes.
  *
  * Features:
  * - Generic over the submission result type T
  * - Configurable maxConcurrency, batchSize, maxRetries, backoff
- * - Exponential backoff with full jitter (thundering-herd prevention)
+ * - Exponential backoff with additive jitter (thundering-herd prevention)
  * - AbortSignal support for cancellation
  * - Per-task status tracking (pending / fulfilled / rejected)
+ * - `shouldRetry(error, attempt)` callback to classify thrown errors
+ * - `evaluate(result)` callback to classify resolved values
+ * - `classifySendTransactionResponse` helper for Soroban sendTransaction responses
  * - `submitWithResults()` helper for typed split of fulfilled vs rejected
  * - Memory management: completed records flushed after run()
  */
 
-export interface TransactionBatcherConfig {
+export interface TransactionBatcherConfig<T = unknown> {
   /** Maximum number of transactions submitting concurrently */
   maxConcurrency: number;
   /** Number of transactions per dispatch batch */
@@ -35,6 +42,20 @@ export interface TransactionBatcherConfig {
   backoffMultiplier?: number;
   /** Maximum random jitter added to backoff in ms (default: 200) */
   maxJitter?: number;
+  /**
+   * Called after a task throws an error. Return `true` to retry (default),
+   * `false` to reject immediately without consuming further attempts.
+   */
+  shouldRetry?: (error: Error, attempt: number) => boolean;
+  /**
+   * Called after a task resolves with a value. Return:
+   * - `"success"` — mark the record fulfilled (default).
+   * - `"retry"`   — treat the resolved value as a transient failure and retry
+   *                 using the same backoff path as a thrown error.
+   * - `"fail"`    — mark the record rejected immediately with an Error whose
+   *                 `cause` is the resolved value.
+   */
+  evaluate?: (result: T) => "success" | "retry" | "fail";
 }
 
 export type TransactionStatus = "pending" | "fulfilled" | "rejected";
@@ -163,16 +184,21 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
  * console.log(`${fulfilled.length} succeeded, ${rejected.length} failed`);
  */
 export class TransactionBatcher<T> {
-  private readonly config: Required<TransactionBatcherConfig>;
+  private readonly config: Required<Omit<TransactionBatcherConfig<T>, "shouldRetry" | "evaluate">> & {
+    shouldRetry: (error: Error, attempt: number) => boolean;
+    evaluate: (result: T) => "success" | "retry" | "fail";
+  };
   private liveRecords: Map<string, TransactionRecord<T>> = new Map();
   /** Instance-level counter to generate unique task IDs without global state */
   private idCounter = 0;
 
-  constructor(config: TransactionBatcherConfig) {
+  constructor(config: TransactionBatcherConfig<T>) {
     this.config = {
       maxRetries: 3,
       backoffMultiplier: 2,
       maxJitter: 200,
+      shouldRetry: () => true,
+      evaluate: () => "success",
       ...config,
     };
     validateConfig(this.config);
@@ -297,7 +323,7 @@ export class TransactionBatcher<T> {
     const record = this.liveRecords.get(id);
     if (!record) return;
 
-    const { maxRetries, retryInterval, backoffMultiplier, maxJitter } = this.config;
+    const { maxRetries, retryInterval, backoffMultiplier, maxJitter, shouldRetry, evaluate } = this.config;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       if (signal?.aborted) {
@@ -308,13 +334,46 @@ export class TransactionBatcher<T> {
 
       try {
         record.attempts++;
-        record.result = await task();
-        record.status = "fulfilled";
-        return;
-      } catch (err) {
+        const result = await task();
+
+        // Let the caller classify the resolved value.
+        const verdict = evaluate(result);
+        if (verdict === "success") {
+          record.result = result;
+          record.status = "fulfilled";
+          return;
+        }
+        if (verdict === "fail") {
+          record.status = "rejected";
+          record.error = Object.assign(
+            new Error("Task evaluate() returned 'fail'"),
+            { cause: result }
+          );
+          return;
+        }
+        // verdict === "retry": fall through to backoff logic below
+        const retryErr = Object.assign(
+          new Error("Task evaluate() returned 'retry'"),
+          { cause: result }
+        );
         if (attempt === maxRetries) {
           record.status = "rejected";
-          record.error = err instanceof Error ? err : new Error(String(err));
+          record.error = retryErr;
+          return;
+        }
+        const backoffMs = calcBackoff(attempt, retryInterval, backoffMultiplier, maxJitter);
+        try {
+          await sleep(backoffMs, signal);
+        } catch {
+          record.status = "rejected";
+          record.error = new DOMException("Aborted", "AbortError") as Error;
+          return;
+        }
+      } catch (err) {
+        const error = err instanceof Error ? err : new Error(String(err));
+        if (!shouldRetry(error, attempt) || attempt === maxRetries) {
+          record.status = "rejected";
+          record.error = error;
           return;
         }
         const backoffMs = calcBackoff(attempt, retryInterval, backoffMultiplier, maxJitter);
@@ -346,4 +405,45 @@ export class TransactionBatcher<T> {
   }
 
   get size(): number { return this.liveRecords.size; }
+}
+
+// ---------------------------------------------------------------------------
+// classifySendTransactionResponse
+// ---------------------------------------------------------------------------
+
+/**
+ * Ready-made `evaluate` callback for Soroban `server.sendTransaction()` responses.
+ *
+ * Maps the `status` field of the response using plain string comparison — this
+ * module does not import the Stellar SDK so any object with a `status` string
+ * field works:
+ *
+ * | status             | verdict   |
+ * | ------------------ | --------- |
+ * | `"PENDING"`        | `success` |
+ * | `"DUPLICATE"`      | `success` |
+ * | `"TRY_AGAIN_LATER"`| `retry`   |
+ * | `"ERROR"`          | `fail`    |
+ * | anything else      | `fail`    |
+ *
+ * @example
+ * const batcher = new TransactionBatcher<rpc.Api.SendTransactionResponse>({
+ *   maxConcurrency: 5,
+ *   batchSize: 10,
+ *   retryInterval: 1000,
+ *   evaluate: classifySendTransactionResponse,
+ * });
+ */
+export function classifySendTransactionResponse(
+  response: { status: string }
+): "success" | "retry" | "fail" {
+  switch (response.status) {
+    case "PENDING":
+    case "DUPLICATE":
+      return "success";
+    case "TRY_AGAIN_LATER":
+      return "retry";
+    default:
+      return "fail";
+  }
 }

@@ -2,7 +2,7 @@
  * Tests for the Soroban transaction batcher.
  */
 
-import { TransactionBatcher, TransactionBatcherConfig, TransactionTask } from "../src/transactionBatcher.js";
+import { TransactionBatcher, TransactionBatcherConfig, TransactionTask, classifySendTransactionResponse } from "../src/transactionBatcher.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
