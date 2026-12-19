@@ -9,6 +9,46 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-19 — fix/lru-has-recency-semantics (issue #89: pin and document LRUCache recency semantics)
+
+#### Changes
+- **`src/contractCache.ts`** — `LRUCache` now has a single, documented
+  recency rule. `has()` refreshes recency exactly like `get()`: after the
+  wall-clock expiry check it deletes and re-sets the entry, moving it to the
+  MRU position, so a probe counts as a use and protects the entry from
+  eviction. Previously `has()` only inspected the map and left the entry at
+  its old recency position, so mixed `has()`/`get()` workloads could evict
+  entries the probe traffic was implicitly protecting. Added
+  `LRUCache.peek(key)` — a read that deliberately does not refresh recency
+  (returns a deep clone, treats expired entries as absent and removes them
+  lazily). The `LRUCache` class doc now states which operations count as a
+  use (`get`, `has`, `set`), which do not (`peek`, `delete`), and requires any
+  future invalidation helper (e.g. a prefix-based `deleteByPrefix`) to stay
+  consistent with that rule: removal only, never a recency refresh.
+- **`tests/contractCache.test.ts`** — new tests pin the rule at the eviction
+  boundary: fill to capacity, probe one cold entry with `has()`, insert past
+  capacity and assert the unprobed neighbour was evicted; the mirrored test
+  asserts `peek()` does not protect the cold entry. Also covers `peek()`
+  deep-clone isolation and `has()` treating expired entries as absent.
+- **`README.md`** — Contract State Cache section now states the touch rule
+  (`get`/`has`/`set` refresh recency; `peek()` does not).
+- **`docs/claims-audit.md`** — rows 64–65 added for the `has()` recency
+  refresh and the non-refreshing `peek()`.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all unit tests passed, integration skipped (no REDIS_URL)
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → 65 rows validated ✓
+```
+
+Closes #89
+
+---
+
 ### 2026-12-02 — feat/wasm-soroban-section-parser (issue #58: detect Soroban contracts by reading custom sections)
 
 #### Changes
