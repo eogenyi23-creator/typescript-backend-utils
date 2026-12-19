@@ -323,47 +323,74 @@ console.log('Chunks cover file:', result.integrityVerified);
 
 ```
 typescript-backend-utils/
-├── src/
+├── src/                        # Published modules — standalone, no cross-imports
 │   ├── contractCache.ts        # Soroban contract state LRU+Redis cache
 │   ├── rpcRateLimiter.ts       # Token-bucket rate limiter for RPC/Horizon
 │   ├── transactionBatcher.ts   # Concurrent transaction submission + retry
 │   ├── horizonEventHandler.ts  # HMAC-verified Horizon event callback handler
 │   ├── wasmPipeline.ts         # WASM streaming hash + validation pipeline
 │   ├── adapters/
-│   │   ├── hono.ts             # Hono middleware adapter for RpcRateLimiter
-│   │   ├── fastify.ts          # Fastify preHandler adapter for RpcRateLimiter
-│   │   └── express.ts          # Express (req, res, next) adapter for HorizonEventHandler
-│   └── index.ts                # Barrel export
-├── examples/
+│   │   ├── express.ts          # Express (req, res, next) adapter for HorizonEventHandler
+│   │   ├── fastify.ts         # Fastify preHandler adapter for RpcRateLimiter
+│   │   └── hono.ts            # Hono middleware adapter for RpcRateLimiter
+│   └── index.ts                # Barrel export (package entry point)
+├── examples/                   # Runnable examples; README snippets must match these files
 │   ├── contract-cache.ts
 │   ├── rpc-rate-limiter.ts
-│   ├── hono-adapter.ts
-│   ├── fastify-adapter.ts
 │   ├── transaction-batcher.ts
 │   ├── horizon-event-handler.ts
 │   ├── horizon-event-receiver.ts  # Complete Node http receiver example
-│   └── wasm-pipeline.ts
-├── tests/
+│   ├── wasm-pipeline.ts
+│   ├── hono-adapter.ts
+│   └── fastify-adapter.ts
+├── tests/                      # Jest suites; unit tests need no Redis
 │   ├── contractCache.test.ts
 │   ├── rpcRateLimiter.test.ts
 │   ├── transactionBatcher.test.ts
 │   ├── horizonEventHandler.test.ts
 │   ├── wasmPipeline.test.ts
+│   ├── harnessHelpers.test.ts # Unit tests for the pure testnet-harness helpers
 │   ├── adapters/
-│   │   ├── hono.test.ts
-│   │   └── fastify.test.ts
+│   │   ├── express.test.ts
+│   │   ├── expressHttpReceiver.test.ts  # Covers the Node http receiver example
+│   │   ├── fastify.test.ts
+│   │   └── hono.test.ts
 │   └── integration/
 │       └── redis.test.ts       # Requires REDIS_URL; skipped otherwise
+├── scripts/                    # Doc-integrity checks run by CONTRIBUTING.md and CI
+│   ├── check-readme-examples.mjs  # Verifies README snippets match examples/ files
+│   └── check-claims.mjs        # Verifies claims-audit rows name real tests
+├── testnet/                    # Live-network verification harness (npm run testnet)
+│   ├── helpers.ts              # Pure harness helpers, unit-tested in tests/harnessHelpers.test.ts
+│   ├── run.mjs                 # Harness entry point: deploys kv-test and runs checks A–E
+│   └── contract/               # kv-test Soroban contract fixture (Rust source and cargo test snapshots)
 ├── docs/
-│   └── claims-audit.md         # Factual claims mapped to code and tests
+│   ├── claims-audit.md         # Factual claims mapped to code and tests
+│   ├── testnet.md              # Harness prerequisites and usage
+│   └── testnet-run.md          # Recorded output of the last full harness run
 ├── .github/workflows/
-│   └── ci.yml                  # Build, test, and integration test on every push/PR
+│   ├── ci.yml                  # Build, lint, unit + integration tests, doc checks
+│   └── publish.yml             # npm publish workflow
+├── CHANGELOG.md                # Keep-a-Changelog history; every PR adds an [Unreleased] entry
+├── CONTRIBUTING.md             # Setup, check sequence, PR process
+├── SECURITY.md                 # Threat model and vulnerability reporting
+├── README.md
+├── jest.config.js              # ts-jest ESM config; tests live under tests/
 ├── package.json
-├── tsconfig.json
-├── tsconfig.examples.json
-├── CONTRIBUTING.md
-└── SECURITY.md
+├── tsconfig.json               # src/ build config (emits dist/)
+├── tsconfig.examples.json       # Type-check config for examples/ (npm run check:examples)
+├── tsconfig.testnet.json        # Compiles testnet/helpers.ts for the harness
+└── .gitignore
 ```
+
+This tree is maintained by hand and lists every file and directory tracked at
+the repository root. Update it whenever you add a top-level file or directory —
+including new `src/` modules (e.g. `src/adapters/` entries), `docs/` pages, or
+check scripts, all of which have open issues landing more of them. Intentionally
+not shown: `package-lock.json` (generated lockfile), `node_modules/`, `dist/`,
+`dist-testnet/`, and `coverage/` (build output), and the Rust build artifacts
+under `testnet/contract/` (`target/`). `git ls-files` lists exactly what is
+tracked if the tree and the repository ever disagree.
 
 ## Development
 
