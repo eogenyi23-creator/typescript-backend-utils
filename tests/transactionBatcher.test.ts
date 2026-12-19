@@ -45,6 +45,141 @@ const defaultConfig: TransactionBatcherConfig = {
 // ---------------------------------------------------------------------------
 
 describe("TransactionBatcher", () => {
+  describe("config validation", () => {
+    // ---- batchSize ----
+    it("throws TypeError for batchSize: 0", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: 0 }))
+        .toThrow(TypeError);
+    });
+    it("throws TypeError for batchSize: -1", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: -1 }))
+        .toThrow(/batchSize/);
+    });
+    it("throws TypeError for batchSize: NaN", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: NaN }))
+        .toThrow(/batchSize/);
+    });
+    it("throws TypeError for batchSize: Infinity", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: Infinity }))
+        .toThrow(/batchSize/);
+    });
+    it("throws TypeError for batchSize: 1.5 (non-integer)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: 1.5 }))
+        .toThrow(/batchSize/);
+    });
+    it("throws TypeError for batchSize: '5' (string)", () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: "5" as any }))
+        .toThrow(/batchSize/);
+    });
+    it("accepts batchSize: 1 (boundary)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: 1 })).not.toThrow();
+    });
+
+    // ---- maxConcurrency ----
+    it("throws TypeError for maxConcurrency: 0", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: 0 }))
+        .toThrow(/maxConcurrency/);
+    });
+    it("throws TypeError for maxConcurrency: -1", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: -1 }))
+        .toThrow(/maxConcurrency/);
+    });
+    it("throws TypeError for maxConcurrency: NaN", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: NaN }))
+        .toThrow(/maxConcurrency/);
+    });
+    it("throws TypeError for maxConcurrency: Infinity", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: Infinity }))
+        .toThrow(/maxConcurrency/);
+    });
+    it("throws TypeError for maxConcurrency: 2.5 (non-integer)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: 2.5 }))
+        .toThrow(/maxConcurrency/);
+    });
+    it("accepts maxConcurrency: 1 (boundary)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: 1 })).not.toThrow();
+    });
+
+    // ---- retryInterval ----
+    it("throws TypeError for retryInterval: -1", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: -1 }))
+        .toThrow(/retryInterval/);
+    });
+    it("throws TypeError for retryInterval: NaN", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: NaN }))
+        .toThrow(/retryInterval/);
+    });
+    it("throws TypeError for retryInterval: Infinity", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: Infinity }))
+        .toThrow(/retryInterval/);
+    });
+    it("accepts retryInterval: 0 (boundary)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: 0 })).not.toThrow();
+    });
+
+    // ---- maxRetries ----
+    it("throws TypeError for maxRetries: -1", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: -1 }))
+        .toThrow(/maxRetries/);
+    });
+    it("throws TypeError for maxRetries: NaN", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: NaN }))
+        .toThrow(/maxRetries/);
+    });
+    it("throws TypeError for maxRetries: 1.5 (non-integer)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: 1.5 }))
+        .toThrow(/maxRetries/);
+    });
+    it("accepts maxRetries: 0 (boundary)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: 0 })).not.toThrow();
+    });
+
+    // ---- backoffMultiplier ----
+    it("throws TypeError for backoffMultiplier: 0", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: 0 }))
+        .toThrow(/backoffMultiplier/);
+    });
+    it("throws TypeError for backoffMultiplier: 0.5", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: 0.5 }))
+        .toThrow(/backoffMultiplier/);
+    });
+    it("throws TypeError for backoffMultiplier: NaN", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: NaN }))
+        .toThrow(/backoffMultiplier/);
+    });
+    it("throws TypeError for backoffMultiplier: Infinity", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: Infinity }))
+        .toThrow(/backoffMultiplier/);
+    });
+    it("accepts backoffMultiplier: 1 (boundary)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: 1 })).not.toThrow();
+    });
+
+    // ---- maxJitter ----
+    it("throws TypeError for maxJitter: -1", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: -1 }))
+        .toThrow(/maxJitter/);
+    });
+    it("throws TypeError for maxJitter: NaN", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: NaN }))
+        .toThrow(/maxJitter/);
+    });
+    it("throws TypeError for maxJitter: Infinity", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: Infinity }))
+        .toThrow(/maxJitter/);
+    });
+    it("accepts maxJitter: 0 (boundary)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: 0 })).not.toThrow();
+    });
+
+    // ---- README example config still works ----
+    it("accepts the README example config (maxConcurrency:5, batchSize:10, retryInterval:1000)", () => {
+      expect(() => new TransactionBatcher({ maxConcurrency: 5, batchSize: 10, retryInterval: 1000 }))
+        .not.toThrow();
+    });
+  });
+
   describe("basic execution", () => {
     it("submits all transactions and returns results in order", async () => {
       const batcher = new TransactionBatcher<SorobanSendResult>(defaultConfig);
