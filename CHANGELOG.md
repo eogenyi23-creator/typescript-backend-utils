@@ -9,6 +9,45 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-19 — feat/horizon-injectable-clock (issue #88: injectable clock for deterministic replay-window boundary tests)
+
+#### Changes
+- **`src/horizonEventHandler.ts`** — `HorizonEventHandlerConfig` gains an
+  optional `now?: () => number` (default `Date.now`).
+  `createHorizonEventHandler()` routes every replay-age computation through
+  that clock (`Math.floor(now() / 1000)`) instead of an inline `Date.now()`,
+  and hands the same clock-derived second to the idempotency store
+  (`hasAndMark()` / `mark()`) rather than the payload timestamp. Exported pure
+  helpers (`computeHorizonSignature`, `verifyHorizonSignature`,
+  `validateHorizonPayload`) are unchanged, and no clock injection was added to
+  `contractCache` / `rpcRateLimiter` — fake timers keep working there. With
+  `now` unset the handler reads the wall clock exactly as before, so default
+  behaviour is unchanged.
+- **`tests/horizonEventHandler.test.ts`** — new
+  `createHorizonEventHandler — injectable clock (now option)` block that uses
+  a fixed clock and no jest fake timers: age === `maxAgeSeconds` accepted,
+  `maxAgeSeconds + 1` rejected (`replay_attack`), timestamp exactly 60 s in
+  the future accepted, 61 s rejected (`future_timestamp`); the clock-derived
+  second is asserted on both the in-memory and the Redis idempotency paths;
+  and default-clock acceptance is covered for the `now`-unset case.
+- **`README.md`** — Horizon Event Handler section documents the `now` option.
+- **`docs/claims-audit.md`** — rows 69–70 added for the inclusive boundary
+  behaviour and the clock-driven idempotency timestamps.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all unit tests passed, integration skipped (no REDIS_URL)
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → 65 rows validated ✓
+```
+
+Closes #88
+
+---
+
 ### 2026-12-02 — feat/wasm-soroban-section-parser (issue #58: detect Soroban contracts by reading custom sections)
 
 #### Changes

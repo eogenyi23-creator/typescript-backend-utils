@@ -19,6 +19,8 @@
  * Features:
  * - Constant-time HMAC-SHA256 signature verification
  * - Configurable replay window (default 300 s)
+ * - Injectable clock (`now` config option) — every replay-age computation and
+ *   idempotency-store timestamp uses it, defaulting to `Date.now`
  * - In-memory idempotency store for single-instance deployments
  * - Redis-backed idempotency store using `SET NX EX` for multi-instance use
  * - Returns 202 Accepted immediately; fires `onEvent` callback asynchronously
@@ -59,6 +61,13 @@ export interface HorizonEventHandlerConfig {
   secret: string;
   /** Maximum age of an event in seconds before it is rejected (default: 300) */
   maxAgeSeconds?: number;
+  /**
+   * Clock used for every age computation and for the idempotency-store
+   * timestamps the handler passes down. Defaults to `Date.now`. Inject a
+   * fixed clock (e.g. `() => 1_700_000_000_000`) to assert replay-window
+   * boundary behaviour deterministically in tests without fake timers.
+   */
+  now?: () => number;
   /** Callback invoked with verified events for async processing */
   onEvent?: (payload: HorizonEventPayload) => void | Promise<void>;
 }
@@ -292,6 +301,10 @@ export function createHorizonEventHandler(
   queue: HorizonEventQueue = new HorizonEventQueue()
 ): (req: HorizonEventRequest, res: HorizonEventResponse) => Promise<HorizonEventResult> {
   const maxAge = config.maxAgeSeconds ?? 300;
+  // Every age computation and idempotency-store timestamp flows through this
+  // clock so boundary behaviour is testable without fake timers. The default
+  // is byte-identical to the previous inline Date.now() reads.
+  const now = config.now ?? Date.now;
 
   return async (req, res): Promise<HorizonEventResult> => {
     // 1. Signature verification
@@ -321,8 +334,8 @@ export function createHorizonEventHandler(
 
     const { payload } = validation;
 
-    // 4. Replay attack check
-    const nowSec = Math.floor(Date.now() / 1000);
+    // 4. Replay attack check — age is a pure function of the injected clock
+    const nowSec = Math.floor(now() / 1000);
     const age = nowSec - payload.timestamp;
 
     if (age > maxAge) {
@@ -337,7 +350,7 @@ export function createHorizonEventHandler(
     // 5. Idempotency check
     // RedisIdempotencyStore exposes hasAndMark() for atomic check-and-set
     if (idempotency instanceof RedisIdempotencyStore) {
-      const isDuplicate = await idempotency.hasAndMark(payload.id, payload.timestamp);
+      const isDuplicate = await idempotency.hasAndMark(payload.id, nowSec);
       if (isDuplicate) {
         res.status(202).json({ status: "accepted", duplicate: true, id: payload.id });
         return { accepted: true, reason: "duplicate", payload };
@@ -347,7 +360,7 @@ export function createHorizonEventHandler(
         res.status(202).json({ status: "accepted", duplicate: true, id: payload.id });
         return { accepted: true, reason: "duplicate", payload };
       }
-      idempotency.mark(payload.id, payload.timestamp);
+      idempotency.mark(payload.id, nowSec);
     }
 
     // 6. Enqueue and respond 202
