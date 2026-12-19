@@ -115,6 +115,12 @@ Avoid hammering your RPC node with repeated `getContractData` calls on the same 
 returns a `SorobanEntryResult` with the `liveUntilLedgerSeq` and `durability` fields
 from the RPC response:
 
+The in-memory tier is a least-recently-used cache with one documented touch
+rule: `get()`, `has()` and `set()` all count as a use and refresh an entry's
+recency, so probing a key with `has()` protects it from eviction exactly like
+reading it. `LRUCache.peek()` is the one read that does not refresh recency,
+for inspection that must not influence eviction order.
+
 <!-- example: contract-cache -->
 ```typescript
 import { ContractCache } from 'soroban-ts-sdk';

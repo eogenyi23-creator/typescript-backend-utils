@@ -7,6 +7,7 @@
  * - Archived-entry detection and surface
  * - LedgerSequenceTracker polling and coalescing
  * - L1/L2 fallback, stampede prevention, Redis degradation
+ * - LRU recency semantics: get()/has() refresh recency, peek() does not
  */
 
 import {
@@ -135,6 +136,52 @@ describe("LRUCache", () => {
     expect(cache.get("b")).toBeUndefined();
     expect(cache.get("a")?.v).toBe(1);
     expect(cache.get("d")?.v).toBe(4);
+  });
+
+  it("has() refreshes recency like get() — a probe counts as a use", () => {
+    const cache = new LRUCache<{ v: number; expiresAt: number }>(3);
+    cache.set("a", { v: 1, expiresAt: Date.now() + 60_000 });
+    cache.set("b", { v: 2, expiresAt: Date.now() + 60_000 });
+    cache.set("c", { v: 3, expiresAt: Date.now() + 60_000 });
+    // Probe the coldest entry ('a'); the probe is a use and must protect it.
+    expect(cache.has("a")).toBe(true);
+    // Inserting past capacity evicts 'b' (least recently used), not 'a'.
+    cache.set("d", { v: 4, expiresAt: Date.now() + 60_000 });
+    expect(cache.has("b")).toBe(false);
+    expect(cache.get("a")?.v).toBe(1);
+    expect(cache.get("d")?.v).toBe(4);
+    expect(cache.size).toBe(3);
+  });
+
+  it("peek() does not refresh recency", () => {
+    const cache = new LRUCache<{ v: number; expiresAt: number }>(3);
+    cache.set("a", { v: 1, expiresAt: Date.now() + 60_000 });
+    cache.set("b", { v: 2, expiresAt: Date.now() + 60_000 });
+    cache.set("c", { v: 3, expiresAt: Date.now() + 60_000 });
+    // Peek the coldest entry ('a'); a peek is not a use, so 'a' stays LRU.
+    expect(cache.peek("a")?.v).toBe(1);
+    cache.set("d", { v: 4, expiresAt: Date.now() + 60_000 }); // evicts 'a'
+    expect(cache.has("a")).toBe(false);
+    expect(cache.get("b")?.v).toBe(2);
+    expect(cache.get("d")?.v).toBe(4);
+    expect(cache.size).toBe(3);
+  });
+
+  it("peek() returns a deep clone of the stored entry", () => {
+    const cache = new LRUCache<{ data: { balance: number }; expiresAt: number }>(10);
+    cache.set("k", { data: { balance: 500 }, expiresAt: Date.now() + 60_000 });
+    const seen = cache.peek("k")!;
+    seen.data.balance = 999;
+    expect(cache.peek("k")!.data.balance).toBe(500);
+  });
+
+  it("has() reports expired entries as absent and removes them", async () => {
+    const cache = new LRUCache<{ v: number; expiresAt: number }>(10);
+    cache.set("k", { v: 1, expiresAt: Date.now() + 10 });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(cache.has("k")).toBe(false);
+    expect(cache.size).toBe(0);
+    expect(cache.peek("k")).toBeUndefined();
   });
 
   it("returns a deep clone to prevent mutation of cached state", () => {
