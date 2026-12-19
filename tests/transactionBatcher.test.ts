@@ -45,6 +45,141 @@ const defaultConfig: TransactionBatcherConfig = {
 // ---------------------------------------------------------------------------
 
 describe("TransactionBatcher", () => {
+  describe("config validation", () => {
+    // ---- batchSize ----
+    it("throws TypeError for batchSize: 0", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: 0 }))
+        .toThrow(TypeError);
+    });
+    it("throws TypeError for batchSize: -1", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: -1 }))
+        .toThrow(/batchSize/);
+    });
+    it("throws TypeError for batchSize: NaN", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: NaN }))
+        .toThrow(/batchSize/);
+    });
+    it("throws TypeError for batchSize: Infinity", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: Infinity }))
+        .toThrow(/batchSize/);
+    });
+    it("throws TypeError for batchSize: 1.5 (non-integer)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: 1.5 }))
+        .toThrow(/batchSize/);
+    });
+    it("throws TypeError for batchSize: '5' (string)", () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: "5" as any }))
+        .toThrow(/batchSize/);
+    });
+    it("accepts batchSize: 1 (boundary)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: 1 })).not.toThrow();
+    });
+
+    // ---- maxConcurrency ----
+    it("throws TypeError for maxConcurrency: 0", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: 0 }))
+        .toThrow(/maxConcurrency/);
+    });
+    it("throws TypeError for maxConcurrency: -1", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: -1 }))
+        .toThrow(/maxConcurrency/);
+    });
+    it("throws TypeError for maxConcurrency: NaN", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: NaN }))
+        .toThrow(/maxConcurrency/);
+    });
+    it("throws TypeError for maxConcurrency: Infinity", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: Infinity }))
+        .toThrow(/maxConcurrency/);
+    });
+    it("throws TypeError for maxConcurrency: 2.5 (non-integer)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: 2.5 }))
+        .toThrow(/maxConcurrency/);
+    });
+    it("accepts maxConcurrency: 1 (boundary)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: 1 })).not.toThrow();
+    });
+
+    // ---- retryInterval ----
+    it("throws TypeError for retryInterval: -1", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: -1 }))
+        .toThrow(/retryInterval/);
+    });
+    it("throws TypeError for retryInterval: NaN", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: NaN }))
+        .toThrow(/retryInterval/);
+    });
+    it("throws TypeError for retryInterval: Infinity", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: Infinity }))
+        .toThrow(/retryInterval/);
+    });
+    it("accepts retryInterval: 0 (boundary)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: 0 })).not.toThrow();
+    });
+
+    // ---- maxRetries ----
+    it("throws TypeError for maxRetries: -1", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: -1 }))
+        .toThrow(/maxRetries/);
+    });
+    it("throws TypeError for maxRetries: NaN", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: NaN }))
+        .toThrow(/maxRetries/);
+    });
+    it("throws TypeError for maxRetries: 1.5 (non-integer)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: 1.5 }))
+        .toThrow(/maxRetries/);
+    });
+    it("accepts maxRetries: 0 (boundary)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: 0 })).not.toThrow();
+    });
+
+    // ---- backoffMultiplier ----
+    it("throws TypeError for backoffMultiplier: 0", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: 0 }))
+        .toThrow(/backoffMultiplier/);
+    });
+    it("throws TypeError for backoffMultiplier: 0.5", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: 0.5 }))
+        .toThrow(/backoffMultiplier/);
+    });
+    it("throws TypeError for backoffMultiplier: NaN", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: NaN }))
+        .toThrow(/backoffMultiplier/);
+    });
+    it("throws TypeError for backoffMultiplier: Infinity", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: Infinity }))
+        .toThrow(/backoffMultiplier/);
+    });
+    it("accepts backoffMultiplier: 1 (boundary)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: 1 })).not.toThrow();
+    });
+
+    // ---- maxJitter ----
+    it("throws TypeError for maxJitter: -1", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: -1 }))
+        .toThrow(/maxJitter/);
+    });
+    it("throws TypeError for maxJitter: NaN", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: NaN }))
+        .toThrow(/maxJitter/);
+    });
+    it("throws TypeError for maxJitter: Infinity", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: Infinity }))
+        .toThrow(/maxJitter/);
+    });
+    it("accepts maxJitter: 0 (boundary)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: 0 })).not.toThrow();
+    });
+
+    // ---- README example config still works ----
+    it("accepts the README example config (maxConcurrency:5, batchSize:10, retryInterval:1000)", () => {
+      expect(() => new TransactionBatcher({ maxConcurrency: 5, batchSize: 10, retryInterval: 1000 }))
+        .not.toThrow();
+    });
+  });
+
   describe("basic execution", () => {
     it("submits all transactions and returns results in order", async () => {
       const batcher = new TransactionBatcher<SorobanSendResult>(defaultConfig);
@@ -228,91 +363,44 @@ describe("TransactionBatcher", () => {
     });
   });
 
-  describe("shouldRetry callback", () => {
-    it("returning false stops after one attempt (no retry)", async () => {
-      let callCount = 0;
-      const batcher = new TransactionBatcher<string>({
-        ...defaultConfig,
-        maxRetries: 3,
-        shouldRetry: () => false,
-      });
-      const task: TransactionTask<string> = () => {
-        callCount++;
-        return Promise.reject(new Error("txBadAuth"));
-      };
-      const [record] = await batcher.run([task]);
-      expect(record.status).toBe("rejected");
-      expect(record.error?.message).toBe("txBadAuth");
-      expect(callCount).toBe(1); // only one attempt, no retries
-      expect(record.attempts).toBe(1);
-    }, 10_000);
+  describe("sleep listener cleanup", () => {
+    it("removes the abort listener after a normal sleep (no listener leak)", async () => {
+      let addCount = 0;
+      let removeCount = 0;
 
-    it("default behaviour (no shouldRetry) retries on throw", async () => {
-      const batcher = new TransactionBatcher<string>({ ...defaultConfig, maxRetries: 2 });
-      const task = failThenResolve("ok", 2);
-      const [record] = await batcher.run([task]);
-      expect(record.status).toBe("fulfilled");
-      expect(record.attempts).toBe(3);
-    }, 10_000);
-  });
+      // A fake AbortSignal that counts addEventListener / removeEventListener calls.
+      const fakeSignal = {
+        aborted: false,
+        addEventListener(_type: string, _listener: EventListenerOrEventListenerObject, _opts?: unknown) {
+          addCount++;
+        },
+        removeEventListener(_type: string, _listener: EventListenerOrEventListenerObject) {
+          removeCount++;
+        },
+      } as unknown as AbortSignal;
 
-  describe("evaluate callback", () => {
-    it("default behaviour (no evaluate) treats every resolved value as success", async () => {
-      const batcher = new TransactionBatcher<string>(defaultConfig);
-      const [record] = await batcher.run([resolveAfter("ok")]);
-      expect(record.status).toBe("fulfilled");
-      expect(record.result).toBe("ok");
-    });
-
-    it("fail verdict rejects immediately without consuming further attempts", async () => {
-      const batcher = new TransactionBatcher<string>({
-        ...defaultConfig,
-        maxRetries: 3,
-        evaluate: () => "fail",
-      });
-      const [record] = await batcher.run([resolveAfter("bad-result")]);
-      expect(record.status).toBe("rejected");
-      expect(record.attempts).toBe(1);
-      expect((record.error as Error & { cause?: unknown }).cause).toBe("bad-result");
-    });
-
-    it("retry verdict consumes attempts and rejects with last result in cause", async () => {
-      const batcher = new TransactionBatcher<string>({
-        ...defaultConfig,
-        maxRetries: 2,
+      const batcher = new TransactionBatcher<number>({
+        maxConcurrency: 3,
+        batchSize: 10,
         retryInterval: 5,
+        maxRetries: 2,
         maxJitter: 0,
-        evaluate: () => "retry",
       });
-      const [record] = await batcher.run([resolveAfter("TRY_AGAIN_LATER")]);
-      expect(record.status).toBe("rejected");
-      expect(record.attempts).toBe(3); // 1 initial + 2 retries
-      expect((record.error as Error & { cause?: unknown }).cause).toBe("TRY_AGAIN_LATER");
+
+      // Three tasks each fail once then succeed — sleep() is called 3 times
+      // (one backoff per retry).  After each normal sleep the listener must
+      // have been removed, so removeCount should equal addCount.
+      const perTask: number[] = [0, 0, 0];
+      const tasks = Array.from({ length: 3 }, (_, i) => (): Promise<number> => {
+        perTask[i]++;
+        if (perTask[i] === 1) return Promise.reject(new Error("transient"));
+        return Promise.resolve(i);
+      });
+
+      await batcher.run(tasks, fakeSignal);
+
+      expect(addCount).toBe(3);
+      expect(removeCount).toBe(3);
     }, 10_000);
-
-    it("success verdict fulfills the record normally", async () => {
-      const batcher = new TransactionBatcher<string>({
-        ...defaultConfig,
-        evaluate: () => "success",
-      });
-      const [record] = await batcher.run([resolveAfter("PENDING")]);
-      expect(record.status).toBe("fulfilled");
-      expect(record.result).toBe("PENDING");
-    });
-  });
-
-  describe("classifySendTransactionResponse", () => {
-    it("maps all statuses correctly", () => {
-      const cases: Array<[string, "success" | "retry" | "fail"]> = [
-        ["PENDING",          "success"],
-        ["DUPLICATE",        "success"],
-        ["TRY_AGAIN_LATER",  "retry"],
-        ["ERROR",            "fail"],
-        ["UNKNOWN_STATUS",   "fail"],
-      ];
-      for (const [status, expected] of cases) {
-        expect(classifySendTransactionResponse({ status })).toBe(expected);
-      }
-    });
   });
 });

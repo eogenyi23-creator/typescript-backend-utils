@@ -89,6 +89,45 @@ export interface SubmitResults<T> {
 export type TransactionTask<T> = () => Promise<T>;
 
 // ---------------------------------------------------------------------------
+// Config validation
+// ---------------------------------------------------------------------------
+
+/**
+ * Throws a TypeError naming the offending field if any config value is out of range.
+ *
+ * Rules:
+ * - `batchSize`:        integer ≥ 1
+ * - `maxConcurrency`:   integer ≥ 1
+ * - `retryInterval`:    finite number ≥ 0
+ * - `maxRetries`:       integer ≥ 0
+ * - `backoffMultiplier`: finite number ≥ 1
+ * - `maxJitter`:        finite number ≥ 0
+ */
+function validateConfig(config: Required<TransactionBatcherConfig>): void {
+  function requireFiniteGte(field: string, value: number, min: number): void {
+    if (!Number.isFinite(value) || value < min) {
+      throw new TypeError(
+        `TransactionBatcherConfig.${field} must be a finite number >= ${min}, got ${value}`
+      );
+    }
+  }
+  function requireIntGte(field: string, value: number, min: number): void {
+    if (!Number.isInteger(value) || value < min) {
+      throw new TypeError(
+        `TransactionBatcherConfig.${field} must be an integer >= ${min}, got ${value}`
+      );
+    }
+  }
+
+  requireIntGte("batchSize", config.batchSize, 1);
+  requireIntGte("maxConcurrency", config.maxConcurrency, 1);
+  requireFiniteGte("retryInterval", config.retryInterval, 0);
+  requireIntGte("maxRetries", config.maxRetries, 0);
+  requireFiniteGte("backoffMultiplier", config.backoffMultiplier, 1);
+  requireFiniteGte("maxJitter", config.maxJitter, 0);
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
@@ -114,11 +153,15 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
       reject(new DOMException("Aborted", "AbortError"));
       return;
     }
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener("abort", () => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    function onAbort() {
       clearTimeout(timer);
       reject(new DOMException("Aborted", "AbortError"));
-    }, { once: true });
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -158,6 +201,7 @@ export class TransactionBatcher<T> {
       evaluate: () => "success",
       ...config,
     };
+    validateConfig(this.config);
   }
 
   private nextId(): string {
