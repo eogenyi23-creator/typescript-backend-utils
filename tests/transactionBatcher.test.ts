@@ -362,4 +362,45 @@ describe("TransactionBatcher", () => {
       expect(records.every((r) => r.status === "rejected")).toBe(true);
     });
   });
+
+  describe("sleep listener cleanup", () => {
+    it("removes the abort listener after a normal sleep (no listener leak)", async () => {
+      let addCount = 0;
+      let removeCount = 0;
+
+      // A fake AbortSignal that counts addEventListener / removeEventListener calls.
+      const fakeSignal = {
+        aborted: false,
+        addEventListener(_type: string, _listener: EventListenerOrEventListenerObject, _opts?: unknown) {
+          addCount++;
+        },
+        removeEventListener(_type: string, _listener: EventListenerOrEventListenerObject) {
+          removeCount++;
+        },
+      } as unknown as AbortSignal;
+
+      const batcher = new TransactionBatcher<number>({
+        maxConcurrency: 3,
+        batchSize: 10,
+        retryInterval: 5,
+        maxRetries: 2,
+        maxJitter: 0,
+      });
+
+      // Three tasks each fail once then succeed — sleep() is called 3 times
+      // (one backoff per retry).  After each normal sleep the listener must
+      // have been removed, so removeCount should equal addCount.
+      const perTask: number[] = [0, 0, 0];
+      const tasks = Array.from({ length: 3 }, (_, i) => (): Promise<number> => {
+        perTask[i]++;
+        if (perTask[i] === 1) return Promise.reject(new Error("transient"));
+        return Promise.resolve(i);
+      });
+
+      await batcher.run(tasks, fakeSignal);
+
+      expect(addCount).toBe(3);
+      expect(removeCount).toBe(3);
+    }, 10_000);
+  });
 });

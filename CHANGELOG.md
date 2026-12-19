@@ -9,22 +9,23 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-20 — fix/batcher-config-validation (issue #43: reject invalid config)
+### 2026-12-20 — fix/batcher-sleep-listener-leak (issue #45: sleep() leaks one abort listener per retry delay)
 
 #### Changes
-- **`src/transactionBatcher.ts`** — new `validateConfig()` function called at the
-  end of the constructor. Validates all six config fields and throws a `TypeError`
-  that names the offending field: `batchSize` and `maxConcurrency` must be integers
-  ≥ 1; `retryInterval` a finite number ≥ 0; `maxRetries` an integer ≥ 0;
-  `backoffMultiplier` a finite number ≥ 1; `maxJitter` a finite number ≥ 0.
-  Previously `batchSize: 0` caused an infinite loop in `run()` and `batchSize: NaN`
-  left tasks in `liveRecords` as pending, leaking memory and causing `getStatus()`
-  to report stale pending records.
-- **`tests/transactionBatcher.test.ts`** — 36 new tests under `config validation`:
-  one or more bad values (0, negative, NaN, Infinity, non-integer, string) per field,
-  plus the accepted boundary value for each, and the README example config
-  `{ maxConcurrency: 5, batchSize: 10, retryInterval: 1000 }`.
-- **`docs/claims-audit.md`** — rows 66–71 added, one per validated field.
+- **`src/transactionBatcher.ts`** — `sleep()` now removes the abort listener when
+  the timer fires normally. Previously `signal.addEventListener("abort", …,
+  { once: true })` registered the listener but never removed it when the timer
+  resolved, so a long-lived `AbortSignal` shared across many batcher runs
+  accumulated one listener per retry delay (Node emits
+  `MaxListenersExceededWarning` at 11). The fix names the listener function
+  `onAbort` and calls `signal.removeEventListener("abort", onAbort)` inside the
+  `setTimeout` callback before resolving. Behaviour for an already-aborted
+  signal and for aborting during sleep is unchanged.
+- **`tests/transactionBatcher.test.ts`** — new `sleep listener cleanup` describe
+  block with one test: a fake `AbortSignal` counts `addEventListener` and
+  `removeEventListener` calls; after three tasks each retrying once (three
+  normal sleeps), `removeCount` equals `addCount` (both 3).
+- **`docs/claims-audit.md`** — row 66 added.
 
 #### Verification
 ```
@@ -36,7 +37,7 @@ npm run check:readme-examples → all snippet(s) matched ✓
 npm run check:claims     → rows validated ✓
 ```
 
-Closes #43
+Closes #45
 
 ---
 
