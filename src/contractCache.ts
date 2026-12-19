@@ -217,10 +217,165 @@ export function encodeContractKey(key: ContractStateKey): string {
   return `soroban:${key.contractId}:${key.storageKey}`;
 }
 
-function deepClone<T>(value: T): T {
-  if (value === null || typeof value !== "object") return value;
+// ---------------------------------------------------------------------------
+// Tagged serializer — supports BigInt, Uint8Array/Buffer, Date
+// ---------------------------------------------------------------------------
+//
+// Supported value types (recursively, inside plain objects/arrays):
+//   - JSON primitives: string, number, boolean, null
+//   - BigInt          → tagged as { "$bigint": "<decimal string>" }
+//   - Uint8Array/Buffer → tagged as { "$uint8array": "<base64 string>" }
+//   - Date            → tagged as { "$date": "<ISO string>" }
+//   - Plain objects and arrays (may contain any of the above)
+//
+// Not supported (throws with the cache key in the message):
+//   - Functions, class instances, symbols, circular structures
+//
+// Back-compat: plain JSON strings written by the old code are parsed
+// correctly — JSON.parse returns plain objects/strings/numbers with no tags,
+// and the reviver simply passes them through unchanged.
+
+/**
+ * Replacer for JSON.stringify: encodes BigInt, Uint8Array/Buffer, and Date.
+ *
+ * Note: `Date.toJSON()` converts Date to a string before the replacer sees
+ * the value, so we recover the original via `this[key]`. JSON.stringify calls
+ * the replacer with `this` bound to `{ "": rootValue }` for the root and to
+ * the containing object for all nested keys, so `this[key]` always gives the
+ * original pre-toJSON value.
+ */
+function cacheReplacer(this: Record<string, unknown>, key: string, value: unknown): unknown {
+  // Always recover the original value before Date.toJSON() runs.
+  const original: unknown = this[key];
+
+  if (typeof original === "bigint") {
+    return { $bigint: original.toString(10) };
+  }
+  // Uint8Array and Node.js Buffer both pass `instanceof Uint8Array`.
+  if (original instanceof Uint8Array) {
+    return { $uint8array: Buffer.from(original).toString("base64") };
+  }
+  // Recover Date before Date.toJSON() converts it to a string.
+  if (original instanceof Date) {
+    return { $date: original.toISOString() };
+  }
+  return value;
+}
+
+/** Reviver for JSON.parse: restores BigInt, Uint8Array, and Date from tags. */
+function cacheReviver(_key: string, value: unknown): unknown {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    if (typeof obj["$bigint"] === "string") {
+      return BigInt(obj["$bigint"]);
+    }
+    if (typeof obj["$uint8array"] === "string") {
+      return new Uint8Array(Buffer.from(obj["$uint8array"] as string, "base64"));
+    }
+    if (typeof obj["$date"] === "string") {
+      return new Date(obj["$date"] as string);
+    }
+  }
+  return value;
+}
+
+/**
+ * Serialises a cache value to a JSON string, encoding BigInt, Uint8Array/Buffer,
+ * and Date values with type tags so they survive a JSON round-trip.
+ *
+ * Throws a `TypeError` naming `cacheKey` when the value contains an
+ * unsupported type (function, class instance, symbol, circular reference).
+ */
+export function serializeCacheValue(value: unknown, cacheKey: string): string {
+  // Pre-walk to detect functions, symbols, and plain-object class instances
+  // before JSON.stringify silently drops them.
+  checkSerializable(value, cacheKey);
   try {
-    return JSON.parse(JSON.stringify(value)) as T;
+    return JSON.stringify(value, cacheReplacer);
+  } catch (err) {
+    throw new TypeError(
+      `ContractCache: cannot serialise value for key "${cacheKey}": ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+  }
+}
+
+/**
+ * Walks a value recursively and throws a TypeError if it contains a type that
+ * cannot survive a JSON round-trip via the cache serialiser.
+ *
+ * Not supported: functions, symbols, and class instances (objects whose
+ * prototype is not Object.prototype or null — except for the explicitly tagged
+ * types BigInt (primitive), Uint8Array, and Date which the serialiser handles).
+ * Circular structures are caught by JSON.stringify later.
+ */
+function checkSerializable(value: unknown, cacheKey: string, seen = new Set<unknown>()): void {
+  if (value === null || value === undefined) return;
+  const t = typeof value;
+  if (t === "string" || t === "number" || t === "boolean" || t === "bigint") return;
+  if (t === "function" || t === "symbol") {
+    throw new TypeError(
+      `ContractCache: cannot serialise value for key "${cacheKey}": contains a ${t}`
+    );
+  }
+  if (t === "object") {
+    // Allow the explicitly supported object types.
+    if (value instanceof Uint8Array) return;
+    if (value instanceof Date) return;
+
+    // Reject class instances (objects whose prototype is not Object.prototype or null).
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null && !Array.isArray(value)) {
+      throw new TypeError(
+        `ContractCache: cannot serialise value for key "${cacheKey}": contains a class instance (${
+          (value as object).constructor?.name ?? "unknown"
+        })`
+      );
+    }
+
+    // Guard against circular references.
+    if (seen.has(value)) {
+      throw new TypeError(
+        `ContractCache: cannot serialise value for key "${cacheKey}": circular reference detected`
+      );
+    }
+    seen.add(value);
+
+    if (Array.isArray(value)) {
+      for (const item of value) checkSerializable(item, cacheKey, seen);
+    } else {
+      for (const v of Object.values(value as Record<string, unknown>)) {
+        checkSerializable(v, cacheKey, seen);
+      }
+    }
+    seen.delete(value);
+  }
+}
+
+/**
+ * Deserialises a JSON string produced by `serializeCacheValue`, restoring
+ * BigInt, Uint8Array, and Date values from their type tags.
+ *
+ * Plain JSON strings written by old code (before this serialiser was added)
+ * are parsed correctly — the reviver passes untagged values through unchanged.
+ */
+export function deserializeCacheValue<T>(raw: string): T {
+  return JSON.parse(raw, cacheReviver) as T;
+}
+
+function deepClone<T>(value: T): T {
+  if (value === null || typeof value !== "object") {
+    if (typeof value !== "bigint") return value;
+    // BigInt primitives are immutable; return directly.
+    return value;
+  }
+  // Use the tagged serialiser so BigInt, Uint8Array, and Date all survive.
+  // We don't have a cache key here (this is an internal utility); use a
+  // placeholder — an error from deepClone would surface as a type error at
+  // the calling set() layer, which does have the key.
+  try {
+    return deserializeCacheValue<T>(serializeCacheValue(value, "<internal-clone>"));
   } catch {
     return value;
   }
@@ -508,7 +663,7 @@ export class ContractCache {
       try {
         const raw = await this._redisGetWithTimeout(cacheKey);
         if (raw !== null && raw !== undefined) {
-          const stored = JSON.parse(raw) as StoredEntry<T> & { wallClockTtl: number };
+          const stored = deserializeCacheValue<StoredEntry<T> & { wallClockTtl: number }>(raw);
           const liveness = await this._checkLiveness(stored);
           if (liveness === "archived") {
             void this._redisWithTimeout(() => this.redis!.del(cacheKey)).catch(() => {});
@@ -583,14 +738,21 @@ export class ContractCache {
       expiresAt,
     };
 
+    // Validate the value is serialisable before writing to either tier.
+    // serializeCacheValue throws a TypeError naming the cache key for unsupported
+    // types (functions, class instances, circular refs).
+    const serializedPayload = serializeCacheValue({ ...stored, wallClockTtl }, cacheKey);
+
     this.l1.set(cacheKey, { ...stored, expiresAt });
 
     if (this.redis) {
       try {
-        const serialized = JSON.stringify({ ...stored, wallClockTtl });
-        await this._redisSetWithTimeout(cacheKey, serialized, wallClockTtl);
-      } catch {
-        // Non-fatal; L1 is the local source of truth
+        await this._redisSetWithTimeout(cacheKey, serializedPayload, wallClockTtl);
+      } catch (err) {
+        if (err instanceof TypeError && err.message.startsWith("ContractCache: cannot serialise")) {
+          throw err;
+        }
+        // Other Redis errors are non-fatal; L1 is the local source of truth.
       }
     }
   }

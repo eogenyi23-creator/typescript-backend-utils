@@ -15,6 +15,8 @@ import {
   ContractCache,
   LedgerSequenceTracker,
   encodeContractKey,
+  serializeCacheValue,
+  deserializeCacheValue,
   ContractStateKey,
   SorobanEntryResult,
   ContractCacheConfig,
@@ -638,5 +640,173 @@ describe("ContractCache — Redis integration", () => {
 
     const result = await cache.get(key);
     expect((result as { entryArchived: boolean }).entryArchived).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// serializeCacheValue / deserializeCacheValue
+// ---------------------------------------------------------------------------
+
+describe("serializeCacheValue / deserializeCacheValue", () => {
+  it("round-trips a plain string", () => {
+    const s = serializeCacheValue("hello", "k");
+    expect(deserializeCacheValue<string>(s)).toBe("hello");
+  });
+
+  it("round-trips a BigInt", () => {
+    const s = serializeCacheValue(BigInt("123456789012345678901234567890"), "k");
+    expect(deserializeCacheValue<bigint>(s)).toBe(BigInt("123456789012345678901234567890"));
+  });
+
+  it("round-trips a negative BigInt", () => {
+    const s = serializeCacheValue(BigInt("-999"), "k");
+    expect(deserializeCacheValue<bigint>(s)).toBe(BigInt("-999"));
+  });
+
+  it("round-trips a Uint8Array", () => {
+    const arr = new Uint8Array([1, 2, 3, 255, 0]);
+    const s = serializeCacheValue(arr, "k");
+    const result = deserializeCacheValue<Uint8Array>(s);
+    expect(result).toBeInstanceOf(Uint8Array);
+    expect(Array.from(result)).toEqual([1, 2, 3, 255, 0]);
+  });
+
+  it("round-trips a Date", () => {
+    const date = new Date("2026-01-15T12:00:00.000Z");
+    const s = serializeCacheValue(date, "k");
+    const result = deserializeCacheValue<Date>(s);
+    expect(result).toBeInstanceOf(Date);
+    expect(result.toISOString()).toBe("2026-01-15T12:00:00.000Z");
+  });
+
+  it("round-trips nested BigInt, Uint8Array, and Date inside a plain object", () => {
+    const value = {
+      balance: BigInt("1000000000"),
+      hash: new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
+      updatedAt: new Date("2026-06-01T00:00:00.000Z"),
+      name: "test",
+      count: 42,
+    };
+    const s = serializeCacheValue(value, "k");
+    const result = deserializeCacheValue<typeof value>(s);
+    expect(result.balance).toBe(BigInt("1000000000"));
+    expect(Array.from(result.hash)).toEqual([0xde, 0xad, 0xbe, 0xef]);
+    expect(result.updatedAt).toBeInstanceOf(Date);
+    expect(result.updatedAt.toISOString()).toBe("2026-06-01T00:00:00.000Z");
+    expect(result.name).toBe("test");
+    expect(result.count).toBe(42);
+  });
+
+  it("round-trips nested BigInt inside an array", () => {
+    const value = [BigInt("1"), BigInt("2"), BigInt("3")];
+    const s = serializeCacheValue(value, "k");
+    const result = deserializeCacheValue<bigint[]>(s);
+    expect(result).toEqual([BigInt("1"), BigInt("2"), BigInt("3")]);
+  });
+
+  it("throws a TypeError naming the cache key for an unserialisable value (function)", () => {
+    const value = { fn: () => "nope" };
+    expect(() => serializeCacheValue(value, "soroban:CXXX:balance")).toThrow(TypeError);
+    expect(() => serializeCacheValue(value, "soroban:CXXX:balance")).toThrow(/soroban:CXXX:balance/);
+  });
+
+  it("throws a TypeError naming the cache key for a circular structure", () => {
+    const obj: Record<string, unknown> = {};
+    obj["self"] = obj; // circular
+    expect(() => serializeCacheValue(obj, "soroban:CCCC:state")).toThrow(TypeError);
+    expect(() => serializeCacheValue(obj, "soroban:CCCC:state")).toThrow(/soroban:CCCC:state/);
+  });
+
+  it("deserialises old untagged JSON (back-compat with entries written before tagging)", () => {
+    // Simulate an old Redis entry written as plain JSON.stringify
+    const old = JSON.stringify({ balance: 500, name: "alice" });
+    const result = deserializeCacheValue<{ balance: number; name: string }>(old);
+    expect(result.balance).toBe(500);
+    expect(result.name).toBe("alice");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ContractCache — BigInt/Uint8Array/Date values in cache entries
+// ---------------------------------------------------------------------------
+
+describe("ContractCache — BigInt/Uint8Array/Date value types", () => {
+  let cache: ContractCache;
+  let tracker: LedgerSequenceTracker;
+
+  beforeEach(() => {
+    tracker = new LedgerSequenceTracker(async () => 900);
+    tracker.seed(900);
+    cache = new ContractCache({ maxSize: 100, avgLedgerCloseSecs: 5 }, null, tracker);
+  });
+
+  it("survives L1 get — nested BigInt, Uint8Array, and Date all preserved", async () => {
+    const key = makeKey("CBIGINT", "balance");
+    const value = {
+      amount: BigInt("9007199254740993"), // > Number.MAX_SAFE_INTEGER
+      signature: new Uint8Array([0xaa, 0xbb, 0xcc]),
+      expiresAt: new Date("2027-01-01T00:00:00.000Z"),
+    };
+    await cache.set(key, makeEntry(value, { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }));
+    const result = await cache.get<typeof value>(key);
+    expect(result).not.toBeUndefined();
+    const v = (result as { value: typeof value }).value;
+    expect(v.amount).toBe(BigInt("9007199254740993"));
+    expect(Array.from(v.signature)).toEqual([0xaa, 0xbb, 0xcc]);
+    expect(v.expiresAt).toBeInstanceOf(Date);
+    expect(v.expiresAt.toISOString()).toBe("2027-01-01T00:00:00.000Z");
+  });
+
+  it("deep clone prevents mutation — mutating the returned value does not change the cache", async () => {
+    const key = makeKey("CCLONE", "data");
+    const value = { amount: BigInt("100"), label: "original" };
+    await cache.set(key, makeEntry(value, { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }));
+
+    const first = await cache.get<typeof value>(key);
+    const v = (first as { value: typeof value }).value;
+    // Mutate the returned copy
+    (v as Record<string, unknown>)["label"] = "mutated";
+    // The cache must still hold the original
+    const second = await cache.get<typeof value>(key);
+    expect((second as { value: typeof value }).value.label).toBe("original");
+  });
+
+  it("round-trips through a fake Redis (BigInt, Uint8Array, Date all restored)", async () => {
+    const redis = new MockRedis();
+    const cacheWithRedis = new ContractCache(
+      { maxSize: 100, avgLedgerCloseSecs: 5 },
+      redis as never,
+      tracker
+    );
+
+    const key = makeKey("CREDIS", "state");
+    const value = {
+      supply: BigInt("1000000000000000000"),
+      hash: new Uint8Array([0x01, 0x02, 0x03]),
+      createdAt: new Date("2026-03-15T00:00:00.000Z"),
+    };
+    await cacheWithRedis.set(key, makeEntry(value, { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }));
+
+    // Clear L1, force read from Redis
+    cacheWithRedis.clearL1();
+
+    const result = await cacheWithRedis.get<typeof value>(key);
+    expect(result).not.toBeUndefined();
+    const v = (result as { value: typeof value }).value;
+    expect(v.supply).toBe(BigInt("1000000000000000000"));
+    expect(Array.from(v.hash)).toEqual([0x01, 0x02, 0x03]);
+    expect(v.createdAt).toBeInstanceOf(Date);
+    expect(v.createdAt.toISOString()).toBe("2026-03-15T00:00:00.000Z");
+  });
+
+  it("set() throws a TypeError naming the key for an unserialisable value", async () => {
+    const key = makeKey("CBAD", "fn-value");
+    const badValue = { data: () => "not serialisable" };
+    await expect(
+      cache.set(key, makeEntry(badValue, { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }))
+    ).rejects.toThrow(TypeError);
+    await expect(
+      cache.set(key, makeEntry(badValue, { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }))
+    ).rejects.toThrow(/soroban:CBAD:fn-value/);
   });
 });

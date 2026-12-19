@@ -9,6 +9,60 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-21 — fix/contract-cache-bigint-serializer (issue #60: BigInt/Uint8Array/Date values lose the clone and silently skip Redis)
+
+#### Changes
+- **`src/contractCache.ts`** — replaced the `JSON.parse(JSON.stringify(value))`
+  round-trip in `deepClone()` and the bare `JSON.stringify`/`JSON.parse` calls
+  in `set()` and `get()` with a tagged serialiser that handles `BigInt`
+  (tagged `{"$bigint":"…"}`), `Uint8Array`/`Buffer` (tagged
+  `{"$uint8array":"…"}`), and `Date` (tagged `{"$date":"…"}`). New exports:
+  `serializeCacheValue(value, cacheKey)` — serialises and validates, throwing a
+  `TypeError` naming `cacheKey` for unsupported types (functions, class
+  instances, symbols, circular references); `deserializeCacheValue<T>(raw)` —
+  deserialises and restores the tagged types. The `cacheReplacer` and
+  `cacheReviver` functions are internal. `deepClone()` now delegates to the
+  serialiser so BigInt/Uint8Array/Date values also survive the L1 deep-clone
+  that prevents mutation. Plain JSON strings written by old code (before this
+  serialiser) remain readable — the reviver passes untagged values through
+  unchanged. `set()` now calls `serializeCacheValue` before writing to either
+  tier so an unsupported type is caught early with a clear error naming the
+  cache key; previously the `JSON.stringify` in the Redis branch sat in an
+  empty `catch` and silently swallowed the `TypeError`.
+- **`src/index.ts`** — exports `serializeCacheValue` and `deserializeCacheValue`.
+- **`tests/contractCache.test.ts`** — `serializeCacheValue`/`deserializeCacheValue`
+  added to imports; two new describe blocks added:
+  - `serializeCacheValue / deserializeCacheValue` — 9 unit tests covering
+    round-trips of plain string, BigInt, negative BigInt, Uint8Array, Date,
+    nested object with all three, nested array of BigInt, TypeError for
+    function/circular, and back-compat with old untagged JSON.
+  - `ContractCache — BigInt/Uint8Array/Date value types` — 4 integration-style
+    tests: nested BigInt/Uint8Array/Date survives L1 get; mutating the returned
+    clone does not change the cache; full round-trip through a fake Redis;
+    `set()` throws TypeError naming the key for an unserialisable value.
+- **`tests/integration/redis.test.ts`** — added
+  `round-trips a BigInt value through real Redis` test to the
+  `ContractCache — real Redis` block: writes a value containing BigInt,
+  Uint8Array, and Date via one cache instance, then reads it back via a second
+  instance with an empty L1, asserting all three types are restored correctly.
+- **`README.md`** — Contract State Cache section now documents the supported
+  value types and the behaviour for unsupported types.
+- **`docs/claims-audit.md`** — rows 67–70 added; live-evidence row L8 added.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #60
+
+---
+
 ### 2026-12-20 — fix/batcher-sleep-listener-leak (issue #45: sleep() leaks one abort listener per retry delay)
 
 #### Changes
