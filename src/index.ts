@@ -20,6 +20,7 @@ export {
   type SorobanEntryResult,
   type ArchivedEntryResult,
   type CacheResult,
+  type NotFoundResult,
 } from "./contractCache.js";
 
 // Stellar RPC / Horizon rate limiter

@@ -9,6 +9,46 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-21 — feat/contract-cache-negative-caching (issue #62: negative caching — cache "entry does not exist" results)
+
+#### Changes
+- **`src/contractCache.ts`** — `getOrFetch()` now accepts a fetch callback that
+  returns `SorobanEntryResult<T> | null`. Returning `null` signals "not found
+  on-chain". New `ContractCacheConfig.notFoundTtlSeconds?: number` (default `0`,
+  not cached). When greater than `0`, `getOrFetch()` stores a `StoredMarker`
+  (`{ notFound: true, expiresAt }`) in L1 and Redis for that many seconds so
+  repeated calls for a non-existent key skip the RPC node. `get()` detects the
+  marker and returns `NotFoundResult`. `set()` with a real entry overwrites any
+  marker; `delete()` removes it. Expiry is wall-clock only. The new
+  `NotFoundResult` interface (`{ entryArchived: false; notFound: true }`) is a
+  third member of `CacheResult<T>`; existing callers that only check
+  `result.entryArchived` keep compiling unchanged.
+- **`src/index.ts`** — exports `NotFoundResult`.
+- **`tests/contractCache.test.ts`** — `NotFoundResult` added to imports;
+  new describe block `ContractCache — negative caching (notFoundTtlSeconds)`
+  with 7 tests: marker cached and served from L1; marker served from Redis after
+  L1 clear; expiry after TTL (fake timers); `set()` replacing a marker;
+  concurrent callers coalesced; default `0` not caching; type-level assertion
+  that `NotFoundResult.entryArchived` is `false`.
+- **`README.md`** — Contract State Cache section now documents `notFoundTtlSeconds`
+  and the `NotFoundResult` shape, with a note that existing
+  `result.entryArchived` checks compile unchanged.
+- **`docs/claims-audit.md`** — rows 71–76 added.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #62
+
+---
+
 ### 2026-12-21 — fix/contract-cache-bigint-serializer (issue #60: BigInt/Uint8Array/Date values lose the clone and silently skip Redis)
 
 #### Changes
