@@ -9,6 +9,47 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-20 — feat/batcher-classify-callbacks (issue #44: shouldRetry/evaluate callbacks + classifySendTransactionResponse)
+
+#### Changes
+- **`src/transactionBatcher.ts`** — two new optional config fields on
+  `TransactionBatcherConfig<T>` (the interface is now generic in `T` to type
+  `evaluate` correctly):
+  - `shouldRetry?: (error: Error, attempt: number) => boolean` — called after a
+    task throws. `false` rejects immediately, skipping remaining attempts. Default:
+    always `true` (existing behaviour preserved).
+  - `evaluate?: (result: T) => "success" | "retry" | "fail"` — called after a
+    task resolves. `"success"` fulfills the record (default). `"retry"` follows
+    the same backoff path as a thrown error. `"fail"` rejects immediately with the
+    result stored in `error.cause`.
+  - New exported `classifySendTransactionResponse(response: { status: string })`
+    helper: maps `PENDING`/`DUPLICATE` → `success`, `TRY_AGAIN_LATER` → `retry`,
+    `ERROR` and anything else → `fail`. Uses plain string comparison — no Stellar
+    SDK import.
+- **`src/index.ts`** — exports `classifySendTransactionResponse`.
+- **`examples/transaction-batcher.ts`** — updated to show `evaluate` and
+  `shouldRetry` with a `server.sendTransaction` example that type-checks.
+- **`README.md`** — Transaction Batcher section explains both callbacks and the
+  `classifySendTransactionResponse` helper; snippet updated to match the example.
+- **`tests/transactionBatcher.test.ts`** — new `shouldRetry callback`, `evaluate
+  callback`, and `classifySendTransactionResponse` describe blocks; table-driven
+  test covers all four statuses plus an unknown one.
+- **`docs/claims-audit.md`** — rows 66–69 added.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #44
+
+---
+
 ### 2026-12-19 — fix/lru-has-recency-semantics (issue #89: pin and document LRUCache recency semantics)
 
 #### Changes

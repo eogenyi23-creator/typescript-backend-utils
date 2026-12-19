@@ -2,7 +2,7 @@
  * Tests for the Soroban transaction batcher.
  */
 
-import { TransactionBatcher, TransactionBatcherConfig, TransactionTask } from "../src/transactionBatcher.js";
+import { TransactionBatcher, TransactionBatcherConfig, TransactionTask, classifySendTransactionResponse } from "../src/transactionBatcher.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -225,6 +225,94 @@ describe("TransactionBatcher", () => {
       const tasks: TransactionTask<string>[] = Array.from({ length: 6 }, () => resolveAfter("x"));
       const records = await batcher.run(tasks, controller.signal);
       expect(records.every((r) => r.status === "rejected")).toBe(true);
+    });
+  });
+
+  describe("shouldRetry callback", () => {
+    it("returning false stops after one attempt (no retry)", async () => {
+      let callCount = 0;
+      const batcher = new TransactionBatcher<string>({
+        ...defaultConfig,
+        maxRetries: 3,
+        shouldRetry: () => false,
+      });
+      const task: TransactionTask<string> = () => {
+        callCount++;
+        return Promise.reject(new Error("txBadAuth"));
+      };
+      const [record] = await batcher.run([task]);
+      expect(record.status).toBe("rejected");
+      expect(record.error?.message).toBe("txBadAuth");
+      expect(callCount).toBe(1); // only one attempt, no retries
+      expect(record.attempts).toBe(1);
+    }, 10_000);
+
+    it("default behaviour (no shouldRetry) retries on throw", async () => {
+      const batcher = new TransactionBatcher<string>({ ...defaultConfig, maxRetries: 2 });
+      const task = failThenResolve("ok", 2);
+      const [record] = await batcher.run([task]);
+      expect(record.status).toBe("fulfilled");
+      expect(record.attempts).toBe(3);
+    }, 10_000);
+  });
+
+  describe("evaluate callback", () => {
+    it("default behaviour (no evaluate) treats every resolved value as success", async () => {
+      const batcher = new TransactionBatcher<string>(defaultConfig);
+      const [record] = await batcher.run([resolveAfter("ok")]);
+      expect(record.status).toBe("fulfilled");
+      expect(record.result).toBe("ok");
+    });
+
+    it("fail verdict rejects immediately without consuming further attempts", async () => {
+      const batcher = new TransactionBatcher<string>({
+        ...defaultConfig,
+        maxRetries: 3,
+        evaluate: () => "fail",
+      });
+      const [record] = await batcher.run([resolveAfter("bad-result")]);
+      expect(record.status).toBe("rejected");
+      expect(record.attempts).toBe(1);
+      expect((record.error as Error & { cause?: unknown }).cause).toBe("bad-result");
+    });
+
+    it("retry verdict consumes attempts and rejects with last result in cause", async () => {
+      const batcher = new TransactionBatcher<string>({
+        ...defaultConfig,
+        maxRetries: 2,
+        retryInterval: 5,
+        maxJitter: 0,
+        evaluate: () => "retry",
+      });
+      const [record] = await batcher.run([resolveAfter("TRY_AGAIN_LATER")]);
+      expect(record.status).toBe("rejected");
+      expect(record.attempts).toBe(3); // 1 initial + 2 retries
+      expect((record.error as Error & { cause?: unknown }).cause).toBe("TRY_AGAIN_LATER");
+    }, 10_000);
+
+    it("success verdict fulfills the record normally", async () => {
+      const batcher = new TransactionBatcher<string>({
+        ...defaultConfig,
+        evaluate: () => "success",
+      });
+      const [record] = await batcher.run([resolveAfter("PENDING")]);
+      expect(record.status).toBe("fulfilled");
+      expect(record.result).toBe("PENDING");
+    });
+  });
+
+  describe("classifySendTransactionResponse", () => {
+    it("maps all statuses correctly", () => {
+      const cases: Array<[string, "success" | "retry" | "fail"]> = [
+        ["PENDING",          "success"],
+        ["DUPLICATE",        "success"],
+        ["TRY_AGAIN_LATER",  "retry"],
+        ["ERROR",            "fail"],
+        ["UNKNOWN_STATUS",   "fail"],
+      ];
+      for (const [status, expected] of cases) {
+        expect(classifySendTransactionResponse({ status })).toBe(expected);
+      }
     });
   });
 });
