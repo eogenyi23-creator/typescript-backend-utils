@@ -295,6 +295,37 @@ maybeDescribe("ContractCache — real Redis", () => {
 
     await closeRedis(deadRedis);
   });
+
+  it("round-trips a BigInt value through real Redis", async () => {
+    const tracker = new LedgerSequenceTracker(() => Promise.resolve(1000));
+    const cache1 = new ContractCache({ maxSize: 100, avgLedgerCloseSecs: 5 }, redis, tracker);
+    const key = uniqueKey("bigint-roundtrip");
+
+    const value = {
+      supply: BigInt("9007199254740993"), // > Number.MAX_SAFE_INTEGER
+      hash: new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
+      updatedAt: new Date("2026-06-01T00:00:00.000Z"),
+    };
+
+    await cache1.set(key, {
+      value,
+      liveUntilLedgerSeq: 2000,
+      durability: "persistent",
+      fetchedAtLedger: 1000,
+    });
+
+    // A second cache with empty L1 must back-fill from Redis and restore the types.
+    const tracker2 = new LedgerSequenceTracker(() => Promise.resolve(1000));
+    const cache2 = new ContractCache({ maxSize: 100, avgLedgerCloseSecs: 5 }, redis, tracker2);
+
+    const result = await cache2.get<typeof value>(key);
+    expect(result).toBeDefined();
+    const v = (result as { value: typeof value }).value;
+    expect(v.supply).toBe(BigInt("9007199254740993"));
+    expect(Array.from(v.hash)).toEqual([0xde, 0xad, 0xbe, 0xef]);
+    expect(v.updatedAt).toBeInstanceOf(Date);
+    expect(v.updatedAt.toISOString()).toBe("2026-06-01T00:00:00.000Z");
+  });
 });
 
 // ---------------------------------------------------------------------------
