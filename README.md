@@ -239,14 +239,27 @@ void preHandlerWithUser;
 
 Submit multiple Soroban transactions concurrently with automatic retry.
 Each task is a zero-argument async function. Use `submitWithResults` to get
-typed `fulfilled` and `rejected` buckets. The default backoff uses additive
-jitter (`exponential + random(0, maxJitter)`); set `jitterMode: "full"` for
-full jitter (`random(0, exponential)`) which provides stronger thundering-herd
-prevention at the cost of a wider delay range:
+typed `fulfilled` and `rejected` buckets.
+
+`server.sendTransaction()` does not throw when the network refuses a
+transaction — it resolves with a `status` field (`PENDING`, `TRY_AGAIN_LATER`,
+`ERROR`, `DUPLICATE`). Pass the two optional callbacks to classify results:
+
+- **`evaluate(result) => "success" | "retry" | "fail"`** — called after a task
+  resolves. `"retry"` follows the same backoff path as a thrown error; `"fail"`
+  rejects immediately with the result in `error.cause`. Default: always
+  `"success"`.
+- **`shouldRetry(error, attempt) => boolean`** — called after a task throws.
+  Return `false` to reject immediately without consuming further attempts.
+  Default: always retry.
+
+`classifySendTransactionResponse` is a ready-made `evaluate` helper that maps
+`PENDING`/`DUPLICATE` → `success`, `TRY_AGAIN_LATER` → `retry`, and `ERROR`
+→ `fail`:
 
 <!-- example: transaction-batcher -->
 ```typescript
-import { TransactionBatcher } from 'soroban-ts-sdk';
+import { TransactionBatcher, classifySendTransactionResponse } from 'soroban-ts-sdk';
 import type { rpc } from '@stellar/stellar-sdk';
 
 const batcher = new TransactionBatcher<rpc.Api.SendTransactionResponse>({
@@ -254,6 +267,12 @@ const batcher = new TransactionBatcher<rpc.Api.SendTransactionResponse>({
   batchSize: 10,
   retryInterval: 1000,
   maxRetries: 3,
+  // Classify resolved sendTransaction responses: PENDING/DUPLICATE → success,
+  // TRY_AGAIN_LATER → retry (follows the same backoff as a thrown error),
+  // ERROR → fail (rejects immediately with the response in error.cause).
+  evaluate: classifySendTransactionResponse,
+  // Only retry fee errors; reject auth errors immediately.
+  shouldRetry: (error, _attempt) => error.message.includes("txInsufficientFee"),
 });
 
 // Each task is a zero-argument async function that submits one transaction.

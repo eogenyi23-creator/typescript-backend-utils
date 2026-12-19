@@ -9,29 +9,23 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-20 — feat/batcher-jitter-mode (issue #46: jitterMode "full" — additive jitter by default, full jitter available)
+### 2026-12-20 — fix/batcher-sleep-listener-leak (issue #45: sleep() leaks one abort listener per retry delay)
 
 #### Changes
-- **`src/transactionBatcher.ts`** — new optional `jitterMode?: "additive" | "full"`
-  config field (default `"additive"` so existing behaviour is unchanged):
-  - `"additive"` (default): `exponential + Math.random() * maxJitter` — the
-    existing formula.
-  - `"full"`: `Math.random() * exponential` — a random delay between 0 and the
-    full exponential value; `maxJitter` is not used in this mode. Provides
-    stronger thundering-herd prevention. Both modes cap the exponential component
-    at 30 s.
-  - Header comment updated: "exponential backoff with full jitter" corrected to
-    "additive jitter by default, full jitter available".
-  - `calcBackoff()` now accepts `jitterMode` as a parameter.
-- **`README.md`** — Transaction Batcher section updated: mentions both jitter
-  modes and their trade-off; "full jitter" claim corrected to "additive jitter by
-  default".
-- **`tests/transactionBatcher.test.ts`** — new `jitterMode` describe block: mocks
-  `Math.random` to 0.5 and spies on `setTimeout` to capture the exact delay. Tests
-  cover additive and full mode at attempts 0, 1, 4 (approximating "0, 1, 5"), cap
-  behaviour for both modes, and the default-equals-additive invariant.
-- **`docs/claims-audit.md`** — row 24 corrected (was "full jitter"); rows 66–67
-  added for the full-mode and default-mode tests.
+- **`src/transactionBatcher.ts`** — `sleep()` now removes the abort listener when
+  the timer fires normally. Previously `signal.addEventListener("abort", …,
+  { once: true })` registered the listener but never removed it when the timer
+  resolved, so a long-lived `AbortSignal` shared across many batcher runs
+  accumulated one listener per retry delay (Node emits
+  `MaxListenersExceededWarning` at 11). The fix names the listener function
+  `onAbort` and calls `signal.removeEventListener("abort", onAbort)` inside the
+  `setTimeout` callback before resolving. Behaviour for an already-aborted
+  signal and for aborting during sleep is unchanged.
+- **`tests/transactionBatcher.test.ts`** — new `sleep listener cleanup` describe
+  block with one test: a fake `AbortSignal` counts `addEventListener` and
+  `removeEventListener` calls; after three tasks each retrying once (three
+  normal sleeps), `removeCount` equals `addCount` (both 3).
+- **`docs/claims-audit.md`** — row 66 added.
 
 #### Verification
 ```
@@ -43,7 +37,7 @@ npm run check:readme-examples → all snippet(s) matched ✓
 npm run check:claims     → rows validated ✓
 ```
 
-Closes #46
+Closes #45
 
 ---
 

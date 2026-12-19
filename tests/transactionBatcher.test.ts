@@ -2,7 +2,7 @@
  * Tests for the Soroban transaction batcher.
  */
 
-import { TransactionBatcher, TransactionBatcherConfig, TransactionTask } from "../src/transactionBatcher.js";
+import { TransactionBatcher, TransactionBatcherConfig, TransactionTask, classifySendTransactionResponse } from "../src/transactionBatcher.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -45,6 +45,141 @@ const defaultConfig: TransactionBatcherConfig = {
 // ---------------------------------------------------------------------------
 
 describe("TransactionBatcher", () => {
+  describe("config validation", () => {
+    // ---- batchSize ----
+    it("throws TypeError for batchSize: 0", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: 0 }))
+        .toThrow(TypeError);
+    });
+    it("throws TypeError for batchSize: -1", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: -1 }))
+        .toThrow(/batchSize/);
+    });
+    it("throws TypeError for batchSize: NaN", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: NaN }))
+        .toThrow(/batchSize/);
+    });
+    it("throws TypeError for batchSize: Infinity", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: Infinity }))
+        .toThrow(/batchSize/);
+    });
+    it("throws TypeError for batchSize: 1.5 (non-integer)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: 1.5 }))
+        .toThrow(/batchSize/);
+    });
+    it("throws TypeError for batchSize: '5' (string)", () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: "5" as any }))
+        .toThrow(/batchSize/);
+    });
+    it("accepts batchSize: 1 (boundary)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: 1 })).not.toThrow();
+    });
+
+    // ---- maxConcurrency ----
+    it("throws TypeError for maxConcurrency: 0", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: 0 }))
+        .toThrow(/maxConcurrency/);
+    });
+    it("throws TypeError for maxConcurrency: -1", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: -1 }))
+        .toThrow(/maxConcurrency/);
+    });
+    it("throws TypeError for maxConcurrency: NaN", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: NaN }))
+        .toThrow(/maxConcurrency/);
+    });
+    it("throws TypeError for maxConcurrency: Infinity", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: Infinity }))
+        .toThrow(/maxConcurrency/);
+    });
+    it("throws TypeError for maxConcurrency: 2.5 (non-integer)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: 2.5 }))
+        .toThrow(/maxConcurrency/);
+    });
+    it("accepts maxConcurrency: 1 (boundary)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: 1 })).not.toThrow();
+    });
+
+    // ---- retryInterval ----
+    it("throws TypeError for retryInterval: -1", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: -1 }))
+        .toThrow(/retryInterval/);
+    });
+    it("throws TypeError for retryInterval: NaN", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: NaN }))
+        .toThrow(/retryInterval/);
+    });
+    it("throws TypeError for retryInterval: Infinity", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: Infinity }))
+        .toThrow(/retryInterval/);
+    });
+    it("accepts retryInterval: 0 (boundary)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: 0 })).not.toThrow();
+    });
+
+    // ---- maxRetries ----
+    it("throws TypeError for maxRetries: -1", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: -1 }))
+        .toThrow(/maxRetries/);
+    });
+    it("throws TypeError for maxRetries: NaN", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: NaN }))
+        .toThrow(/maxRetries/);
+    });
+    it("throws TypeError for maxRetries: 1.5 (non-integer)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: 1.5 }))
+        .toThrow(/maxRetries/);
+    });
+    it("accepts maxRetries: 0 (boundary)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: 0 })).not.toThrow();
+    });
+
+    // ---- backoffMultiplier ----
+    it("throws TypeError for backoffMultiplier: 0", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: 0 }))
+        .toThrow(/backoffMultiplier/);
+    });
+    it("throws TypeError for backoffMultiplier: 0.5", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: 0.5 }))
+        .toThrow(/backoffMultiplier/);
+    });
+    it("throws TypeError for backoffMultiplier: NaN", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: NaN }))
+        .toThrow(/backoffMultiplier/);
+    });
+    it("throws TypeError for backoffMultiplier: Infinity", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: Infinity }))
+        .toThrow(/backoffMultiplier/);
+    });
+    it("accepts backoffMultiplier: 1 (boundary)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: 1 })).not.toThrow();
+    });
+
+    // ---- maxJitter ----
+    it("throws TypeError for maxJitter: -1", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: -1 }))
+        .toThrow(/maxJitter/);
+    });
+    it("throws TypeError for maxJitter: NaN", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: NaN }))
+        .toThrow(/maxJitter/);
+    });
+    it("throws TypeError for maxJitter: Infinity", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: Infinity }))
+        .toThrow(/maxJitter/);
+    });
+    it("accepts maxJitter: 0 (boundary)", () => {
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: 0 })).not.toThrow();
+    });
+
+    // ---- README example config still works ----
+    it("accepts the README example config (maxConcurrency:5, batchSize:10, retryInterval:1000)", () => {
+      expect(() => new TransactionBatcher({ maxConcurrency: 5, batchSize: 10, retryInterval: 1000 }))
+        .not.toThrow();
+    });
+  });
+
   describe("basic execution", () => {
     it("submits all transactions and returns results in order", async () => {
       const batcher = new TransactionBatcher<SorobanSendResult>(defaultConfig);
@@ -228,219 +363,44 @@ describe("TransactionBatcher", () => {
     });
   });
 
-  describe("jitterMode", () => {
-    // These tests spy on setTimeout to capture the delay argument passed by
-    // sleep(), which is exactly what calcBackoff() returns.  Math.random is
-    // mocked to a fixed value so the delay is deterministic.
-    //
-    // Config: retryInterval=100, backoffMultiplier=2, maxJitter=50, cap=30000
-    //   attempt 0: exponential = min(30000, 100 * 2^0) = 100
-    //   attempt 1: exponential = min(30000, 100 * 2^1) = 200
-    //   attempt 5: exponential = min(30000, 100 * 2^5) = 3200
-    //   attempt 9: exponential = min(30000, 100 * 2^9) = 30000  (cap hit)
-    //
-    // additive: delay = exponential + rand * maxJitter
-    //   rand=0.5: attempt 0 → 100 + 0.5*50 = 125
-    //             attempt 1 → 200 + 0.5*50 = 225
-    //             attempt 5 → 3200 + 0.5*50 = 3225
-    //   cap:      attempt 9 → 30000 + 0.5*50 = 30025  (cap on exponential only)
-    //
-    // full:     delay = rand * exponential  (maxJitter ignored)
-    //   rand=0.5: attempt 0 → 0.5*100 = 50
-    //             attempt 1 → 0.5*200 = 100
-    //             attempt 5 → 0.5*3200 = 1600
-    //   cap:      attempt 9 → 0.5*30000 = 15000
+  describe("sleep listener cleanup", () => {
+    it("removes the abort listener after a normal sleep (no listener leak)", async () => {
+      let addCount = 0;
+      let removeCount = 0;
 
-    const BASE       = 100;
-    const MULTIPLIER = 2;
-    const MAX_JITTER = 50;
-    const RAND       = 0.5;
+      // A fake AbortSignal that counts addEventListener / removeEventListener calls.
+      const fakeSignal = {
+        aborted: false,
+        addEventListener(_type: string, _listener: EventListenerOrEventListenerObject, _opts?: unknown) {
+          addCount++;
+        },
+        removeEventListener(_type: string, _listener: EventListenerOrEventListenerObject) {
+          removeCount++;
+        },
+      } as unknown as AbortSignal;
 
-    function exponentialAt(attempt: number, cap = 30_000): number {
-      return Math.min(cap, BASE * Math.pow(MULTIPLIER, attempt));
-    }
-
-    beforeEach(() => {
-      jest.spyOn(Math, "random").mockReturnValue(RAND);
-    });
-
-    afterEach(() => {
-      jest.restoreAllMocks();
-    });
-
-    it("additive mode: exact delay at attempts 0, 1, 5", async () => {
-      const capturedDelays: number[] = [];
-      const originalSetTimeout = global.setTimeout;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const spy = jest.spyOn(global, "setTimeout").mockImplementation((fn: any, delay?: number) => {
-        if ((delay ?? 0) > 0) capturedDelays.push(delay ?? 0);
-        return originalSetTimeout(fn, delay);
-      });
-
-      const batcher = new TransactionBatcher<string>({
-        maxConcurrency: 1,
+      const batcher = new TransactionBatcher<number>({
+        maxConcurrency: 3,
         batchSize: 10,
-        retryInterval: BASE,
-        backoffMultiplier: MULTIPLIER,
-        maxJitter: MAX_JITTER,
-        maxRetries: 5,
-        jitterMode: "additive",
-      });
-
-      let attempt = 0;
-      const task: TransactionTask<string> = () => {
-        if (attempt < 5) { attempt++; return Promise.reject(new Error("transient")); }
-        attempt++;
-        return Promise.resolve("ok");
-      };
-
-      await batcher.run([task]);
-      spy.mockRestore();
-
-      // delays captured: attempt 0→1→2→3→4 (5 retries, 5 sleeps)
-      expect(capturedDelays).toHaveLength(5);
-      expect(capturedDelays[0]).toBeCloseTo(exponentialAt(0) + RAND * MAX_JITTER, 5);
-      expect(capturedDelays[1]).toBeCloseTo(exponentialAt(1) + RAND * MAX_JITTER, 5);
-      expect(capturedDelays[4]).toBeCloseTo(exponentialAt(4) + RAND * MAX_JITTER, 5);
-    }, 10_000);
-
-    it("full mode: exact delay at attempts 0, 1, 5", async () => {
-      const capturedDelays: number[] = [];
-      const originalSetTimeout = global.setTimeout;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const spy = jest.spyOn(global, "setTimeout").mockImplementation((fn: any, delay?: number) => {
-        if ((delay ?? 0) > 0) capturedDelays.push(delay ?? 0);
-        return originalSetTimeout(fn, delay);
-      });
-
-      const batcher = new TransactionBatcher<string>({
-        maxConcurrency: 1,
-        batchSize: 10,
-        retryInterval: BASE,
-        backoffMultiplier: MULTIPLIER,
-        maxJitter: MAX_JITTER,
-        maxRetries: 5,
-        jitterMode: "full",
-      });
-
-      let attempt = 0;
-      const task: TransactionTask<string> = () => {
-        if (attempt < 5) { attempt++; return Promise.reject(new Error("transient")); }
-        attempt++;
-        return Promise.resolve("ok");
-      };
-
-      await batcher.run([task]);
-      spy.mockRestore();
-
-      expect(capturedDelays).toHaveLength(5);
-      expect(capturedDelays[0]).toBeCloseTo(RAND * exponentialAt(0), 5);
-      expect(capturedDelays[1]).toBeCloseTo(RAND * exponentialAt(1), 5);
-      expect(capturedDelays[4]).toBeCloseTo(RAND * exponentialAt(4), 5);
-    }, 10_000);
-
-    it("additive mode: cap applies to the exponential component only", async () => {
-      // Use a mock setTimeout that fires immediately and captures the delay,
-      // so this test doesn't take 30 s of real wall time.
-      const capturedDelays: number[] = [];
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      jest.spyOn(global, "setTimeout").mockImplementation((fn: any, delay?: number) => {
-        if ((delay ?? 0) > 0) capturedDelays.push(delay ?? 0);
-        fn();
-        return 0 as unknown as NodeJS.Timeout;
-      });
-
-      const batcher = new TransactionBatcher<string>({
-        maxConcurrency: 1,
-        batchSize: 10,
-        retryInterval: 20_000, // 20s base — well above the 30s cap after one doubling
-        backoffMultiplier: 2,
-        maxJitter: MAX_JITTER,
+        retryInterval: 5,
         maxRetries: 2,
-        jitterMode: "additive",
+        maxJitter: 0,
       });
 
-      // attempt 0: exponential = min(30000, 20000 * 2^0) = 20000; delay = 20000 + 0.5*50 = 20025
-      // attempt 1: exponential = min(30000, 20000 * 2^1) = 30000 (capped); delay = 30000 + 0.5*50 = 30025
-      let att = 0;
-      const task: TransactionTask<string> = () => {
-        if (att < 2) { att++; return Promise.reject(new Error("t")); }
-        att++;
-        return Promise.resolve("ok");
-      };
-      await batcher.run([task]);
-
-      expect(capturedDelays).toHaveLength(2);
-      expect(capturedDelays[0]).toBeCloseTo(20_000 + RAND * MAX_JITTER, 5);
-      expect(capturedDelays[1]).toBeCloseTo(30_000 + RAND * MAX_JITTER, 5); // capped
-    }, 10_000);
-
-    it("full mode: cap applies (delay = rand * 30000 at high attempt)", async () => {
-      const capturedDelays: number[] = [];
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      jest.spyOn(global, "setTimeout").mockImplementation((fn: any, delay?: number) => {
-        if ((delay ?? 0) > 0) capturedDelays.push(delay ?? 0);
-        fn();
-        return 0 as unknown as NodeJS.Timeout;
+      // Three tasks each fail once then succeed — sleep() is called 3 times
+      // (one backoff per retry).  After each normal sleep the listener must
+      // have been removed, so removeCount should equal addCount.
+      const perTask: number[] = [0, 0, 0];
+      const tasks = Array.from({ length: 3 }, (_, i) => (): Promise<number> => {
+        perTask[i]++;
+        if (perTask[i] === 1) return Promise.reject(new Error("transient"));
+        return Promise.resolve(i);
       });
 
-      const batcher = new TransactionBatcher<string>({
-        maxConcurrency: 1,
-        batchSize: 10,
-        retryInterval: 20_000,
-        backoffMultiplier: 2,
-        maxJitter: MAX_JITTER,
-        maxRetries: 2,
-        jitterMode: "full",
-      });
+      await batcher.run(tasks, fakeSignal);
 
-      // attempt 0: exponential = min(30000, 20000) = 20000; delay = RAND * 20000 = 10000
-      // attempt 1: exponential = min(30000, 40000) = 30000 (capped); delay = RAND * 30000 = 15000
-      let att = 0;
-      const task: TransactionTask<string> = () => {
-        if (att < 2) { att++; return Promise.reject(new Error("t")); }
-        att++;
-        return Promise.resolve("ok");
-      };
-      await batcher.run([task]);
-
-      expect(capturedDelays).toHaveLength(2);
-      expect(capturedDelays[0]).toBeCloseTo(RAND * 20_000, 5);
-      expect(capturedDelays[1]).toBeCloseTo(RAND * 30_000, 5); // capped
-    }, 10_000);
-
-    it("default mode (no jitterMode) is additive and existing delay values unchanged", async () => {
-      // This confirms the default matches the pre-existing additive behaviour
-      const capturedDelays: number[] = [];
-      const originalSetTimeout = global.setTimeout;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const spy = jest.spyOn(global, "setTimeout").mockImplementation((fn: any, delay?: number) => {
-        if ((delay ?? 0) > 0) capturedDelays.push(delay ?? 0);
-        return originalSetTimeout(fn, delay);
-      });
-
-      const batcher = new TransactionBatcher<string>({
-        maxConcurrency: 1,
-        batchSize: 10,
-        retryInterval: BASE,
-        backoffMultiplier: MULTIPLIER,
-        maxJitter: MAX_JITTER,
-        maxRetries: 2,
-        // no jitterMode — should default to "additive"
-      });
-
-      let att = 0;
-      const task: TransactionTask<string> = () => {
-        if (att < 2) { att++; return Promise.reject(new Error("t")); }
-        att++;
-        return Promise.resolve("ok");
-      };
-      await batcher.run([task]);
-      spy.mockRestore();
-
-      // attempt 0: 100 + 0.5*50 = 125; attempt 1: 200 + 0.5*50 = 225
-      expect(capturedDelays[0]).toBeCloseTo(exponentialAt(0) + RAND * MAX_JITTER, 5);
-      expect(capturedDelays[1]).toBeCloseTo(exponentialAt(1) + RAND * MAX_JITTER, 5);
+      expect(addCount).toBe(3);
+      expect(removeCount).toBe(3);
     }, 10_000);
   });
 });

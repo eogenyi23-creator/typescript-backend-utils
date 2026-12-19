@@ -59,6 +59,7 @@ export {
 // Soroban transaction batcher
 export {
   TransactionBatcher,
+  classifySendTransactionResponse,
   type TransactionBatcherConfig,
   type TransactionRecord,
   type TransactionStatus,
