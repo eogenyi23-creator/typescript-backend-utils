@@ -335,7 +335,13 @@ void handler;
 
 ### WASM Upload Pipeline
 
-Hash, validate, and prepare a Soroban contract WASM before deploying. The manifest includes `wasmVersionValid`, `customSections`, `hasContractSpec`, `hasContractEnvMeta`, `hasContractMeta`, and `warnings` from the dependency-free WebAssembly section parser:
+Hash, validate, and prepare a Soroban contract WASM before deploying. The manifest includes `wasmVersionValid`, `customSections`, `hasContractSpec`, `hasContractEnvMeta`, `hasContractMeta`, and `warnings` from the dependency-free WebAssembly section parser.
+
+**`chunkSize`** must be a finite integer ≥ 1 — passing `0`, negative, `NaN`, or a non-integer throws a `TypeError`.
+
+**`writeManifest`** (default `true`) controls whether the manifest JSON file is written. Set to `false` to skip writing (useful in tests or when you only need the in-memory manifest). The returned `WasmManifest` has a `manifestPath` field set to the absolute path of the written file, or `undefined` when no file was written.
+
+**`manifestName`** lets you specify a fixed filename for the manifest (default: `${fileName}.${Date.now()}.manifest.json`). Path separators (`/` and `\`) are rejected with a `TypeError`.
 
 <!-- example: wasm-pipeline -->
 ```typescript
