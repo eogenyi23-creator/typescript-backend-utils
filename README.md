@@ -121,6 +121,15 @@ recency, so probing a key with `has()` protects it from eviction exactly like
 reading it. `LRUCache.peek()` is the one read that does not refresh recency,
 for inspection that must not influence eviction order.
 
+**Supported value types:** `set()` accepts any value that can survive a tagged
+JSON round-trip. The serialiser handles `BigInt` (tagged `{"$bigint":"…"}`),
+`Uint8Array`/`Buffer` (tagged `{"$uint8array":"…"}`), `Date` (tagged
+`{"$date":"…"}`), and all JSON primitives, plain objects, and arrays containing
+them. Functions, class instances, symbols, and circular references are not
+supported — `set()` throws a `TypeError` naming the cache key so the caller
+knows the entry was not stored. Old Redis entries written as plain JSON before
+this serialiser was introduced are still readable.
+
 <!-- example: contract-cache -->
 ```typescript
 import { ContractCache } from 'soroban-ts-sdk';

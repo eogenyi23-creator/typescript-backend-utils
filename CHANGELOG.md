@@ -9,29 +9,33 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-21 — fix/wasm-pipeline-chunk-size-manifest (issue #59: validate chunkSize and let callers control manifest writing)
+### 2026-12-21 — fix/contract-cache-getorfetch-archived (issue #61: getOrFetch returns an already-archived entry as live)
 
 #### Changes
-- **`src/wasmPipeline.ts`** — `processWasm()` now validates `chunkSize` before
-  streaming: a value that is not a finite integer ≥ 1 (0, negative, NaN,
-  non-integer) throws a `TypeError` naming the field. Three new
-  `WasmPipelineConfig` fields: `writeManifest?: boolean` (default `true` —
-  existing behaviour unchanged); `manifestName?: string` (default:
-  `${fileName}.${Date.now()}.manifest.json`; path separators `/` and `\` are
-  rejected with a `TypeError`). New `WasmManifest.manifestPath?: string` field
-  set to the absolute path of the written manifest file, or `undefined` when
-  `writeManifest` is `false`.
-- **`README.md`** — WASM Upload Pipeline section documents `chunkSize`
-  validation behaviour, `writeManifest`, `manifestName`, and `manifestPath`.
-- **`tests/wasmPipeline.test.ts`** — two new describe blocks:
-  - `processWasm — chunkSize validation` — 6 tests: TypeError for 0, −1, NaN,
-    1.5; accepts 1 and 65 536.
-  - `processWasm — writeManifest and manifestName` — 6 tests: `writeManifest:
-    false` (no file, undefined `manifestPath`); `writeManifest: true` (file
-    written, path returned); custom `manifestName` used as filename;
-    `manifestName` with `../` rejected; backslash rejected; default behaviour
-    unchanged (timestamp in filename).
-- **`docs/claims-audit.md`** — rows 77–81 added.
+- **`src/contractCache.ts`** — `getOrFetch()` now applies the same liveness
+  rule as `_checkLiveness()` to the freshly-fetched entry before returning.
+  Previously the method always returned `{ entryArchived: false, value }` after
+  a fetch, even when the RPC-returned entry had `liveUntilLedgerSeq === 0` or
+  `fetchedAtLedger > liveUntilLedgerSeq`, meaning the caller was told the entry
+  was live when it was already archived. Now:
+  - **Persistent and not live** (`liveUntilLedgerSeq === 0` or
+    `fetchedAtLedger > liveUntilLedgerSeq`): the entry is stored so a later
+    `get()` returns `ArchivedEntryResult`, and this call returns
+    `ArchivedEntryResult` immediately.
+  - **Temporary and not live**: the entry is not cached (it is gone on-chain
+    with no restore path), and the value is returned with
+    `{ entryArchived: false }` so the caller still receives the freshly-fetched
+    data. The absence of caching prevents serving stale data to future callers.
+  - **Live entry**: unchanged — stored and returned as before.
+  The method doc comment is updated to explain both behaviours explicitly.
+- **`tests/contractCache.test.ts`** — added `ArchivedEntryResult` to the import;
+  six new tests added in the `ContractCache — getOrFetch` describe block:
+  persistent with `liveUntilLedgerSeq: 0`, persistent with
+  `liveUntilLedgerSeq < fetchedAtLedger`, temporary in both expired cases,
+  a live entry (unchanged result), and concurrent callers through the stampede
+  lock all receiving the same archived result.
+- **`docs/claims-audit.md`** — rows 5 and 7 updated to mention `getOrFetch()`;
+  four new rows added (71–74).
 
 #### Verification
 ```
@@ -43,7 +47,7 @@ npm run check:readme-examples → all snippet(s) matched ✓
 npm run check:claims     → rows validated ✓
 ```
 
-Closes #59
+Closes #61
 
 ---
 

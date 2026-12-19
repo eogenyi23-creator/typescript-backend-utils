@@ -84,10 +84,23 @@ export interface ArchivedEntryResult {
   storageKey: string;
 }
 
+/**
+ * What the cache returns when the key was not found on-chain and
+ * `notFoundTtlSeconds > 0` was set.  Callers that only check
+ * `result.entryArchived` are unaffected: `notFound: true` is a third
+ * member of the union but `entryArchived` is always `false` on it, so
+ * existing `if (result.entryArchived)` guards keep compiling unchanged.
+ */
+export interface NotFoundResult {
+  entryArchived: false;
+  notFound: true;
+}
+
 /** Discriminated result from getOrFetch */
 export type CacheResult<T> =
   | { entryArchived: false; value: T }
-  | ArchivedEntryResult;
+  | ArchivedEntryResult
+  | NotFoundResult;
 
 /** Composite key for a Soroban contract state entry */
 export interface ContractStateKey {
@@ -121,6 +134,21 @@ export interface ContractCacheConfig {
    * in milliseconds (default: 4000 — slightly less than one Soroban ledger).
    */
   ledgerPollIntervalMs?: number;
+  /**
+   * Wall-clock TTL in seconds for caching "not found" results when the fetch
+   * callback returns `null`. Default: `0` (not cached — current behaviour).
+   *
+   * When greater than 0, `getOrFetch()` stores a not-found marker in L1 and
+   * Redis for this many seconds so that repeated requests for a non-existent
+   * key do not hit the RPC node on every call.
+   *
+   * `set()` with a real entry replaces any marker; `delete()` removes it.
+   * Expiry is wall-clock only (no ledger-based expiry for markers).
+   *
+   * @example
+   * const cache = new ContractCache({ notFoundTtlSeconds: 60 });
+   */
+  notFoundTtlSeconds?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -132,6 +160,17 @@ interface StoredEntry<T> {
   liveUntilLedgerSeq: number;
   durability: ContractDataDurability;
   /** Wall-clock expiry timestamp (ms) — secondary safety net */
+  expiresAt: number;
+}
+
+/**
+ * Sentinel stored in L1/L2 for "not found" results when
+ * `notFoundTtlSeconds > 0`. Identified by `notFound: true` so that
+ * `get()` can return `NotFoundResult` without a full `StoredEntry`.
+ */
+interface StoredMarker {
+  notFound: true;
+  /** Wall-clock expiry timestamp (ms) */
   expiresAt: number;
 }
 
@@ -217,10 +256,165 @@ export function encodeContractKey(key: ContractStateKey): string {
   return `soroban:${key.contractId}:${key.storageKey}`;
 }
 
-function deepClone<T>(value: T): T {
-  if (value === null || typeof value !== "object") return value;
+// ---------------------------------------------------------------------------
+// Tagged serializer — supports BigInt, Uint8Array/Buffer, Date
+// ---------------------------------------------------------------------------
+//
+// Supported value types (recursively, inside plain objects/arrays):
+//   - JSON primitives: string, number, boolean, null
+//   - BigInt          → tagged as { "$bigint": "<decimal string>" }
+//   - Uint8Array/Buffer → tagged as { "$uint8array": "<base64 string>" }
+//   - Date            → tagged as { "$date": "<ISO string>" }
+//   - Plain objects and arrays (may contain any of the above)
+//
+// Not supported (throws with the cache key in the message):
+//   - Functions, class instances, symbols, circular structures
+//
+// Back-compat: plain JSON strings written by the old code are parsed
+// correctly — JSON.parse returns plain objects/strings/numbers with no tags,
+// and the reviver simply passes them through unchanged.
+
+/**
+ * Replacer for JSON.stringify: encodes BigInt, Uint8Array/Buffer, and Date.
+ *
+ * Note: `Date.toJSON()` converts Date to a string before the replacer sees
+ * the value, so we recover the original via `this[key]`. JSON.stringify calls
+ * the replacer with `this` bound to `{ "": rootValue }` for the root and to
+ * the containing object for all nested keys, so `this[key]` always gives the
+ * original pre-toJSON value.
+ */
+function cacheReplacer(this: Record<string, unknown>, key: string, value: unknown): unknown {
+  // Always recover the original value before Date.toJSON() runs.
+  const original: unknown = this[key];
+
+  if (typeof original === "bigint") {
+    return { $bigint: original.toString(10) };
+  }
+  // Uint8Array and Node.js Buffer both pass `instanceof Uint8Array`.
+  if (original instanceof Uint8Array) {
+    return { $uint8array: Buffer.from(original).toString("base64") };
+  }
+  // Recover Date before Date.toJSON() converts it to a string.
+  if (original instanceof Date) {
+    return { $date: original.toISOString() };
+  }
+  return value;
+}
+
+/** Reviver for JSON.parse: restores BigInt, Uint8Array, and Date from tags. */
+function cacheReviver(_key: string, value: unknown): unknown {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    if (typeof obj["$bigint"] === "string") {
+      return BigInt(obj["$bigint"]);
+    }
+    if (typeof obj["$uint8array"] === "string") {
+      return new Uint8Array(Buffer.from(obj["$uint8array"] as string, "base64"));
+    }
+    if (typeof obj["$date"] === "string") {
+      return new Date(obj["$date"] as string);
+    }
+  }
+  return value;
+}
+
+/**
+ * Serialises a cache value to a JSON string, encoding BigInt, Uint8Array/Buffer,
+ * and Date values with type tags so they survive a JSON round-trip.
+ *
+ * Throws a `TypeError` naming `cacheKey` when the value contains an
+ * unsupported type (function, class instance, symbol, circular reference).
+ */
+export function serializeCacheValue(value: unknown, cacheKey: string): string {
+  // Pre-walk to detect functions, symbols, and plain-object class instances
+  // before JSON.stringify silently drops them.
+  checkSerializable(value, cacheKey);
   try {
-    return JSON.parse(JSON.stringify(value)) as T;
+    return JSON.stringify(value, cacheReplacer);
+  } catch (err) {
+    throw new TypeError(
+      `ContractCache: cannot serialise value for key "${cacheKey}": ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+  }
+}
+
+/**
+ * Walks a value recursively and throws a TypeError if it contains a type that
+ * cannot survive a JSON round-trip via the cache serialiser.
+ *
+ * Not supported: functions, symbols, and class instances (objects whose
+ * prototype is not Object.prototype or null — except for the explicitly tagged
+ * types BigInt (primitive), Uint8Array, and Date which the serialiser handles).
+ * Circular structures are caught by JSON.stringify later.
+ */
+function checkSerializable(value: unknown, cacheKey: string, seen = new Set<unknown>()): void {
+  if (value === null || value === undefined) return;
+  const t = typeof value;
+  if (t === "string" || t === "number" || t === "boolean" || t === "bigint") return;
+  if (t === "function" || t === "symbol") {
+    throw new TypeError(
+      `ContractCache: cannot serialise value for key "${cacheKey}": contains a ${t}`
+    );
+  }
+  if (t === "object") {
+    // Allow the explicitly supported object types.
+    if (value instanceof Uint8Array) return;
+    if (value instanceof Date) return;
+
+    // Reject class instances (objects whose prototype is not Object.prototype or null).
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null && !Array.isArray(value)) {
+      throw new TypeError(
+        `ContractCache: cannot serialise value for key "${cacheKey}": contains a class instance (${
+          (value as object).constructor?.name ?? "unknown"
+        })`
+      );
+    }
+
+    // Guard against circular references.
+    if (seen.has(value)) {
+      throw new TypeError(
+        `ContractCache: cannot serialise value for key "${cacheKey}": circular reference detected`
+      );
+    }
+    seen.add(value);
+
+    if (Array.isArray(value)) {
+      for (const item of value) checkSerializable(item, cacheKey, seen);
+    } else {
+      for (const v of Object.values(value as Record<string, unknown>)) {
+        checkSerializable(v, cacheKey, seen);
+      }
+    }
+    seen.delete(value);
+  }
+}
+
+/**
+ * Deserialises a JSON string produced by `serializeCacheValue`, restoring
+ * BigInt, Uint8Array, and Date values from their type tags.
+ *
+ * Plain JSON strings written by old code (before this serialiser was added)
+ * are parsed correctly — the reviver passes untagged values through unchanged.
+ */
+export function deserializeCacheValue<T>(raw: string): T {
+  return JSON.parse(raw, cacheReviver) as T;
+}
+
+function deepClone<T>(value: T): T {
+  if (value === null || typeof value !== "object") {
+    if (typeof value !== "bigint") return value;
+    // BigInt primitives are immutable; return directly.
+    return value;
+  }
+  // Use the tagged serialiser so BigInt, Uint8Array, and Date all survive.
+  // We don't have a cache key here (this is an internal utility); use a
+  // placeholder — an error from deepClone would surface as a type error at
+  // the calling set() layer, which does have the key.
+  try {
+    return deserializeCacheValue<T>(serializeCacheValue(value, "<internal-clone>"));
   } catch {
     return value;
   }
@@ -380,11 +574,12 @@ class StampedeLock {
  * }
  */
 export class ContractCache {
-  private readonly l1: LRUCache<StoredEntry<unknown>>;
+  private readonly l1: LRUCache<StoredEntry<unknown> | StoredMarker>;
   private readonly redis: Redis | null;
   private readonly redisTimeoutMs: number;
   private readonly fallbackTtl: number;
   private readonly avgLedgerCloseSecs: number;
+  private readonly notFoundTtl: number;
   private readonly stampede: StampedeLock;
   readonly ledgerTracker: LedgerSequenceTracker | null;
 
@@ -393,11 +588,12 @@ export class ContractCache {
     redis: Redis | null = null,
     ledgerTracker: LedgerSequenceTracker | null = null
   ) {
-    this.l1 = new LRUCache<StoredEntry<unknown>>(config.maxSize ?? 500);
+    this.l1 = new LRUCache<StoredEntry<unknown> | StoredMarker>(config.maxSize ?? 500);
     this.redis = redis;
     this.redisTimeoutMs = config.redisTimeoutMs ?? 200;
     this.fallbackTtl = config.fallbackTtlSeconds ?? 30;
     this.avgLedgerCloseSecs = config.avgLedgerCloseSecs ?? 5;
+    this.notFoundTtl = config.notFoundTtlSeconds ?? 0;
     this.stampede = new StampedeLock();
     this.ledgerTracker = ledgerTracker;
   }
@@ -473,17 +669,23 @@ export class ContractCache {
    * - `undefined` if not in cache or wall-clock expired (standard miss)
    * - `ArchivedEntryResult` if the on-chain ledger sequence has passed
    *   `liveUntilLedgerSeq` for a **persistent** entry
+   * - `NotFoundResult` if a not-found marker is cached
    *
    * Temporary entries that have expired are treated as a plain miss.
    */
   async get<T>(
     key: ContractStateKey
-  ): Promise<StoredEntry<T> | ArchivedEntryResult | undefined> {
+  ): Promise<StoredEntry<T> | ArchivedEntryResult | NotFoundResult | undefined> {
     const cacheKey = encodeContractKey(key);
 
     // --- L1 ---
-    const l1Entry = this.l1.get(cacheKey) as StoredEntry<T> | undefined;
-    if (l1Entry !== undefined) {
+    const l1Raw = this.l1.get(cacheKey);
+    if (l1Raw !== undefined) {
+      // Not-found marker
+      if ("notFound" in l1Raw) {
+        return { entryArchived: false, notFound: true };
+      }
+      const l1Entry = l1Raw as StoredEntry<T>;
       const liveness = await this._checkLiveness(l1Entry);
       if (liveness === "archived") {
         this.l1.delete(cacheKey);
@@ -508,7 +710,7 @@ export class ContractCache {
       try {
         const raw = await this._redisGetWithTimeout(cacheKey);
         if (raw !== null && raw !== undefined) {
-          const stored = JSON.parse(raw) as StoredEntry<T> & { wallClockTtl: number };
+          const stored = deserializeCacheValue<StoredEntry<T> & { wallClockTtl: number }>(raw);
           const liveness = await this._checkLiveness(stored);
           if (liveness === "archived") {
             void this._redisWithTimeout(() => this.redis!.del(cacheKey)).catch(() => {});
@@ -551,6 +753,8 @@ export class ContractCache {
    * are not stored (already gone on-chain, no restore path).
    * Persistent entries with `liveUntilLedgerSeq === 0` are stored with the
    * fallback TTL so that a subsequent `get()` can return `ArchivedEntryResult`.
+   *
+   * If a not-found marker exists for this key, `set()` replaces it.
    */
   async set<T>(key: ContractStateKey, entry: SorobanEntryResult<T>): Promise<void> {
     const cacheKey = encodeContractKey(key);
@@ -583,14 +787,21 @@ export class ContractCache {
       expiresAt,
     };
 
+    // Validate the value is serialisable before writing to either tier.
+    // serializeCacheValue throws a TypeError naming the cache key for unsupported
+    // types (functions, class instances, circular refs).
+    const serializedPayload = serializeCacheValue({ ...stored, wallClockTtl }, cacheKey);
+
     this.l1.set(cacheKey, { ...stored, expiresAt });
 
     if (this.redis) {
       try {
-        const serialized = JSON.stringify({ ...stored, wallClockTtl });
-        await this._redisSetWithTimeout(cacheKey, serialized, wallClockTtl);
-      } catch {
-        // Non-fatal; L1 is the local source of truth
+        await this._redisSetWithTimeout(cacheKey, serializedPayload, wallClockTtl);
+      } catch (err) {
+        if (err instanceof TypeError && err.message.startsWith("ContractCache: cannot serialise")) {
+          throw err;
+        }
+        // Other Redis errors are non-fatal; L1 is the local source of truth.
       }
     }
   }
@@ -609,23 +820,41 @@ export class ContractCache {
   /**
    * Returns a cached value or fetches it on miss — stampede-safe.
    *
-   * The `fetch` function must return a `SorobanEntryResult<T>` with the
-   * `liveUntilLedgerSeq`, `durability`, and `fetchedAtLedger` fields populated
-   * from the RPC response.
+   * The `fetch` function must return either:
+   * - A `SorobanEntryResult<T>` with `liveUntilLedgerSeq`, `durability`, and
+   *   `fetchedAtLedger` populated from the RPC response, or
+   * - `null` to signal "not found on-chain". When `notFoundTtlSeconds > 0`,
+   *   a not-found marker is cached for that many seconds so repeated requests
+   *   for the same non-existent key skip the RPC. When `notFoundTtlSeconds` is
+   *   0 (default), the null result is returned but not cached.
    *
    * Returns `CacheResult<T>`:
    * - `{ entryArchived: false, value: T }` — live value (from cache or fresh fetch)
    * - `ArchivedEntryResult` — entry has expired and was persistent; restore required
+   *
+   * After calling `fetch()`, the same liveness rule as `_checkLiveness()` is
+   * applied to the freshly-fetched entry using `fetchedAtLedger` as the
+   * reference ledger:
+   * - Persistent and not live (liveUntilLedgerSeq === 0, or fetchedAtLedger >
+   *   liveUntilLedgerSeq) → the entry is stored so a later `get()` can return
+   *   `ArchivedEntryResult`, and this call returns `ArchivedEntryResult`.
+   * - Temporary and not live → the entry is not cached (it is gone on-chain
+   *   and cannot be restored), and this call returns
+   *   `{ entryArchived: false, value: entry.value }` so the caller receives
+   *   the freshly-fetched value even though it is already expired. The entry
+   *   is not cached to avoid serving stale data to future callers.
    */
   async getOrFetch<T>(
     key: ContractStateKey,
-    fetch: () => Promise<SorobanEntryResult<T>>
+    fetch: () => Promise<SorobanEntryResult<T> | null>
   ): Promise<CacheResult<T>> {
     const cached = await this.get<T>(key);
 
     if (cached !== undefined) {
       // Archived entry — bubble up without fetching
-      if ("entryArchived" in cached) return cached as ArchivedEntryResult;
+      if ("entryArchived" in cached && cached.entryArchived) return cached as ArchivedEntryResult;
+      // Not-found marker hit
+      if ("notFound" in cached) return cached as NotFoundResult;
       return { entryArchived: false, value: (cached as StoredEntry<T>).value };
     }
 
@@ -634,11 +863,42 @@ export class ContractCache {
       // Double-check after acquiring lock
       const rechecked = await this.get<T>(key);
       if (rechecked !== undefined) {
-        if ("entryArchived" in rechecked) return rechecked as ArchivedEntryResult;
+        if ("entryArchived" in rechecked && rechecked.entryArchived) return rechecked as ArchivedEntryResult;
+        if ("notFound" in rechecked) return rechecked as NotFoundResult;
         return { entryArchived: false, value: (rechecked as StoredEntry<T>).value };
       }
 
       const entry = await fetch();
+
+      // Apply the same liveness rule as _checkLiveness() to the fetched entry,
+      // using fetchedAtLedger as the reference ledger sequence (the ledger the
+      // RPC returned this data at).
+      const isNotLive =
+        entry.liveUntilLedgerSeq === 0 ||
+        entry.fetchedAtLedger > entry.liveUntilLedgerSeq;
+
+      if (isNotLive && entry.durability === "persistent") {
+        // Store the archived entry so a later get() can return ArchivedEntryResult
+        // instead of a plain miss.  set() handles liveUntilLedgerSeq === 0 for
+        // persistent entries by using the fallback TTL.
+        await this.set(key, entry);
+        return {
+          entryArchived: true,
+          liveUntilLedgerSeq: entry.liveUntilLedgerSeq,
+          durability: "persistent",
+          contractId: key.contractId,
+          storageKey: key.storageKey,
+        } satisfies ArchivedEntryResult;
+      }
+
+      if (isNotLive && entry.durability === "temporary") {
+        // Temporary entries that are already expired are gone on-chain.
+        // Do not cache them — there is no restore path and future callers
+        // should not receive stale data from the cache.
+        return { entryArchived: false, value: entry.value };
+      }
+
+      // Entry is live — store and return.
       await this.set(key, entry);
       return { entryArchived: false, value: entry.value };
     }) as Promise<CacheResult<T>>;

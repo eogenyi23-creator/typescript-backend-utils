@@ -12,12 +12,15 @@ export {
   LRUCache,
   LedgerSequenceTracker,
   encodeContractKey,
+  serializeCacheValue,
+  deserializeCacheValue,
   type ContractCacheConfig,
   type ContractStateKey,
   type ContractDataDurability,
   type SorobanEntryResult,
   type ArchivedEntryResult,
   type CacheResult,
+  type NotFoundResult,
 } from "./contractCache.js";
 
 // Stellar RPC / Horizon rate limiter
