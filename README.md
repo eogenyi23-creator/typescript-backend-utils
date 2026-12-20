@@ -141,6 +141,7 @@ this serialiser was introduced are still readable.
 <!-- example: contract-cache -->
 ```typescript
 import { ContractCache } from 'soroban-ts-sdk';
+import type { ArchivedEntryResult, CacheEntry, NotFoundResult } from 'soroban-ts-sdk';
 import { rpc } from '@stellar/stellar-sdk';
 
 const server = new rpc.Server('https://soroban-testnet.stellar.org');
@@ -163,6 +164,36 @@ const balance = await cache.getOrFetch(
 );
 
 void balance;
+```
+
+#### Return shapes from `get()` and `getOrFetch()`
+
+`get()` returns `CacheEntry<T> | ArchivedEntryResult | NotFoundResult | undefined`:
+
+| Shape | When |
+|-------|------|
+| `CacheEntry<T>` — `{ entryArchived: false, value, liveUntilLedgerSeq, durability }` | Entry is live in cache |
+| `ArchivedEntryResult` — `{ entryArchived: true, liveUntilLedgerSeq, durability: "persistent", contractId, storageKey }` | Persistent entry has expired on-chain; submit `RestoreFootprintOperation` before refetching |
+| `NotFoundResult` — `{ entryArchived: false, notFound: true }` | A not-found marker is cached (`notFoundTtlSeconds > 0`) |
+| `undefined` | Cache miss (no entry in L1 or Redis) |
+
+`getOrFetch()` returns `CacheResult<T> = CacheEntry<T> | ArchivedEntryResult | NotFoundResult` — the same union without the `undefined` miss branch, because a miss triggers `fetch()`.
+
+Discriminate the result with `entryArchived` and `notFound`:
+
+```typescript
+const result = await cache.get<MyValue>({ contractId, storageKey });
+if (result === undefined) {
+  // cache miss
+} else if (result.entryArchived) {
+  // persistent entry archived — need RestoreFootprintOperation
+  console.log('expired at ledger', result.liveUntilLedgerSeq);
+} else if ('notFound' in result) {
+  // cached not-found marker
+} else {
+  // live entry
+  console.log(result.value, result.liveUntilLedgerSeq, result.durability);
+}
 ```
 
 ### RPC Rate Limiter

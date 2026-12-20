@@ -96,9 +96,30 @@ export interface NotFoundResult {
   notFound: true;
 }
 
+/**
+ * The shape returned by `get()` for a live cache entry.
+ * Contains the cached contract data value, its on-chain TTL sequence, and
+ * the storage durability. `expiresAt` is an internal wall-clock timestamp
+ * used only by the cache tiers and is not part of the public contract.
+ *
+ * `entryArchived: false` is the discriminant shared with `ArchivedEntryResult`
+ * (`true`) and `NotFoundResult` (`false`), so the `get()` / `getOrFetch()`
+ * result unions narrow with plain `if` checks and no casts.
+ */
+export interface CacheEntry<T> {
+  /** Live-entry discriminant: always `false` here (`ArchivedEntryResult` uses `true`) */
+  entryArchived: false;
+  /** The decoded contract data value */
+  value: T;
+  /** The last ledger at which this entry is live on-chain */
+  liveUntilLedgerSeq: number;
+  /** Storage durability of this entry */
+  durability: ContractDataDurability;
+}
+
 /** Discriminated result from getOrFetch */
 export type CacheResult<T> =
-  | { entryArchived: false; value: T }
+  | CacheEntry<T>
   | ArchivedEntryResult
   | NotFoundResult;
 
@@ -718,17 +739,22 @@ export class ContractCache {
    * Reads a Soroban contract state entry from the cache.
    *
    * Returns:
-   * - The stored entry if live
+   * - `CacheEntry<T>` (`entryArchived: false`, plus `value`,
+   *   `liveUntilLedgerSeq`, `durability`) if a live entry is cached
    * - `undefined` if not in cache or wall-clock expired (standard miss)
-   * - `ArchivedEntryResult` if the on-chain ledger sequence has passed
-   *   `liveUntilLedgerSeq` for a **persistent** entry
-   * - `NotFoundResult` if a not-found marker is cached
+   * - `ArchivedEntryResult` (`entryArchived: true`) if the on-chain ledger
+   *   sequence has passed `liveUntilLedgerSeq` for a **persistent** entry
+   * - `NotFoundResult` (`entryArchived: false`, `notFound: true`) if a
+   *   not-found marker is cached
+   *
+   * Narrow the union with `result.entryArchived` and `"notFound" in result` —
+   * no casts are needed.
    *
    * Temporary entries that have expired are treated as a plain miss.
    */
   async get<T>(
     key: ContractStateKey
-  ): Promise<StoredEntry<T> | ArchivedEntryResult | NotFoundResult | undefined> {
+  ): Promise<CacheEntry<T> | ArchivedEntryResult | NotFoundResult | undefined> {
     const cacheKey = encodeContractKey(key, this.keyPrefix);
 
     // --- L1 ---
@@ -755,7 +781,12 @@ export class ContractCache {
         return undefined;
       }
       // "live" or "unknown" (wall-clock TTL still valid) → serve from cache
-      return l1Entry;
+      return {
+        entryArchived: false,
+        value: l1Entry.value,
+        liveUntilLedgerSeq: l1Entry.liveUntilLedgerSeq,
+        durability: l1Entry.durability,
+      } satisfies CacheEntry<T>;
     }
 
     // --- L2 (Redis) ---
@@ -787,7 +818,12 @@ export class ContractCache {
             expiresAt: stored.expiresAt,
           };
           this.l1.set(cacheKey, { ...entry, expiresAt: entry.expiresAt });
-          return entry;
+          return {
+            entryArchived: false,
+            value: entry.value,
+            liveUntilLedgerSeq: entry.liveUntilLedgerSeq,
+            durability: entry.durability,
+          } satisfies CacheEntry<T>;
         }
       } catch {
         // Redis unavailable — degrade gracefully
@@ -951,34 +987,25 @@ export class ContractCache {
    *   liveUntilLedgerSeq) → the entry is stored so a later `get()` can return
    *   `ArchivedEntryResult`, and this call returns `ArchivedEntryResult`.
    * - Temporary and not live → the entry is not cached (it is gone on-chain
-   *   and cannot be restored), and this call returns
-   *   `{ entryArchived: false, value: entry.value }` so the caller receives
-   *   the freshly-fetched value even though it is already expired. The entry
-   *   is not cached to avoid serving stale data to future callers.
+   *   and cannot be restored), and this call returns a `CacheEntry<T>`
+   *   carrying the freshly-fetched value so the caller receives it even
+   *   though it is already expired. The entry is not cached to avoid serving
+   *   stale data to future callers.
    */
   async getOrFetch<T>(
     key: ContractStateKey,
     fetch: () => Promise<SorobanEntryResult<T> | null>
   ): Promise<CacheResult<T>> {
     const cached = await this.get<T>(key);
-
-    if (cached !== undefined) {
-      // Archived entry — bubble up without fetching
-      if ("entryArchived" in cached && cached.entryArchived) return cached as ArchivedEntryResult;
-      // Not-found marker hit
-      if ("notFound" in cached) return cached as NotFoundResult;
-      return { entryArchived: false, value: (cached as StoredEntry<T>).value };
-    }
+    // get() returns CacheEntry<T> | ArchivedEntryResult | NotFoundResult — the
+    // same union as CacheResult<T>, so a cached hit can be returned as-is.
+    if (cached !== undefined) return cached;
 
     const cacheKey = encodeContractKey(key, this.keyPrefix);
     return this.stampede.coalesce(cacheKey, async () => {
       // Double-check after acquiring lock
       const rechecked = await this.get<T>(key);
-      if (rechecked !== undefined) {
-        if ("entryArchived" in rechecked && rechecked.entryArchived) return rechecked as ArchivedEntryResult;
-        if ("notFound" in rechecked) return rechecked as NotFoundResult;
-        return { entryArchived: false, value: (rechecked as StoredEntry<T>).value };
-      }
+      if (rechecked !== undefined) return rechecked;
 
       const entry = await fetch();
 
@@ -1021,12 +1048,22 @@ export class ContractCache {
         // Temporary entries that are already expired are gone on-chain.
         // Do not cache them — there is no restore path and future callers
         // should not receive stale data from the cache.
-        return { entryArchived: false, value: entry.value };
+        return {
+          entryArchived: false,
+          value: entry.value,
+          liveUntilLedgerSeq: entry.liveUntilLedgerSeq,
+          durability: entry.durability,
+        } satisfies CacheEntry<T>;
       }
 
       // Entry is live — store and return.
       await this.set(key, entry);
-      return { entryArchived: false, value: entry.value };
+      return {
+        entryArchived: false,
+        value: entry.value,
+        liveUntilLedgerSeq: entry.liveUntilLedgerSeq,
+        durability: entry.durability,
+      } satisfies CacheEntry<T>;
     }) as Promise<CacheResult<T>>;
   }
 

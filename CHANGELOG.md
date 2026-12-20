@@ -9,32 +9,37 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-24 — fix/batcher-backoff-cap (issue #71: apply the 30 s backoff cap after jitter)
+### 2026-12-24 — fix/contract-cache-public-entry-type (issue #74: export CacheEntry<T> and remove StoredEntry from public signatures)
 
 #### Changes
-- **`src/transactionBatcher.ts`** — `calcBackoff()` previously computed
-  `Math.min(cap, base * multiplier ** attempt)` and then added jitter, so the
-  cap bounded only the exponential part: with the default `maxJitter` of
-  200 ms every capped retry could sleep up to 30.2 s, and a caller-supplied
-  large `maxJitter` exceeded the cap by that much on every attempt. The
-  exponential term is now left uncapped and the cap is applied to the final
-  delay — `Math.min(cap, exponential + Math.random() * maxJitter)` in additive
-  mode and `Math.min(cap, Math.random() * exponential)` in full-jitter mode.
-  Default-path delays for attempts 0, 1, 5 are unchanged.
-- **`tests/transactionBatcher.test.ts`** — new `TransactionBatcher — calcBackoff
-  cap after jitter` suite: `Math.random` mocked to 1 at a capped attempt
-  asserts recorded `setTimeout` delays never exceed 30,000 ms in both the
-  additive and full-jitter formulations (exact delay arrays asserted), plus a
-  jitter-pinned-to-0 test asserting the attempts 0, 1, 5 default-path values
-  (1,000 / 2,000 / 30,000 ms) are unchanged. A duplicated `jitterMode`
-  describe block present on `main` was removed — each test title is now
-  unique.
-- **`README.md`** — Transaction Batcher section now states that the retry
-  delay, jitter included, is capped at 30 s.
-- **`docs/configuration.md`** — `maxJitter` / `jitterMode` rows describe the
-  cap-after-jitter formulas.
-- **`docs/claims-audit.md`** — row 24 updated to the cap-after-jitter
-  formulas; rows 78–79 added for both jitter formulations.
+- **`src/contractCache.ts`** — introduced and exported `CacheEntry<T>` as the
+  public result type for live cache entries. It carries the shared
+  `entryArchived: false` discriminant plus `value`, `liveUntilLedgerSeq`, and
+  `durability`, so `get()`'s result union (`CacheEntry<T> |
+  ArchivedEntryResult | NotFoundResult | undefined`) narrows with plain `if`
+  checks and no casts. `getOrFetch()` now returns the same union without the
+  miss branch (`CacheResult<T> = CacheEntry<T> | ArchivedEntryResult |
+  NotFoundResult`), and its live results include `liveUntilLedgerSeq` and
+  `durability` alongside `value`. The internal `StoredEntry<T>` (which also
+  carries `expiresAt`) no longer appears in any public signature, and the
+  internal `entryArchived`/`notFound` narrowing casts inside `getOrFetch()`
+  are gone. No key-format or caching behaviour change.
+- **`src/index.ts`** — `CacheEntry` added to the contractCache re-exports.
+- **`tests/contractCache.test.ts`** — three new tests in
+  `ContractCache — CacheEntry public type`: live-entry path returns no
+  `expiresAt` field; all three result shapes discriminate correctly without
+  casts; `CacheEntry<number>` assignability check confirms no internal field
+  leaks. Two pre-existing live-entry assertions now check the public
+  `CacheEntry` shape (`entryArchived: false`, `value`, no `expiresAt`) instead
+  of the absence of an `entryArchived` property.
+- **`README.md`** — new "Return shapes from `get()` and `getOrFetch()`" table
+  documents `CacheEntry<T>`, `ArchivedEntryResult`, `NotFoundResult`, and
+  `undefined`, with a discrimination example.
+- **`examples/contract-cache.ts`** — compile-level consumer added: the example
+  names `CacheEntry`, `ArchivedEntryResult`, and `NotFoundResult`, reads
+  `cache.get()`, and discriminates the union without casts
+  (verified by `npm run check:examples`).
+- **`docs/claims-audit.md`** — rows 78–79 added.
 - **`tests/rpcRateLimiter.test.ts`** — restored the missing `validateTierName`
   import so the suite compiles again (pre-existing breakage on `main`; the
   `validateTierName` claims rows point at these tests).
@@ -49,7 +54,7 @@ npm run check:readme-examples → all snippet(s) matched ✓
 npm run check:claims     → rows validated ✓
 ```
 
-Closes #71
+Closes #74
 
 ### 2026-12-23 — fix/redis-cluster-claim-67 (issue #67: correct the Redis Cluster claim and pin one-key Lua usage with a test)
 
