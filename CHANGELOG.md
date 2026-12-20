@@ -9,6 +9,44 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-22 — fix/packaging-publint-attw (issue #66: verify published layout with publint and are-the-types-wrong; fix exports map order)
+
+#### Changes
+- **`tsconfig.json`** — added `"declaration": true` and `"declarationMap": true` so
+  `npm run build` now emits `.d.ts` and `.d.ts.map` files alongside the JavaScript output.
+  Without this, `dist/index.d.ts` did not exist, breaking type resolution.
+- **`package.json`** — three fixes to the exports map and metadata:
+  - `types` condition moved before `import` (TypeScript's resolver evaluates conditions in
+    order; placing `types` after `import` caused it to be skipped under `node16`/`nodenext`).
+  - Added `"default": "./dist/index.js"` as the final fallback condition.
+  - Added `"engines": { "node": ">=20" }` (the README already states Node 20+ is required).
+  - New `check:publint` and `check:attw` scripts added to devDependencies and scripts.
+  - `publint` pinned at `0.3.12`; `@arethetypeswrong/cli` pinned at `0.13.3`.
+- **`CONTRIBUTING.md`** — new "Verify package exports and type resolution" section documents
+  `npm run check:publint` and `npm run check:attw`, explains the `--ignore-rules
+  cjs-resolves-to-esm` flag (ESM-only by design, no CommonJS build), and adds both commands
+  to the PR check sequence.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0 (now also emits .d.ts files)
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+npm run check:publint    → no errors (one cosmetic repository URL suggestion, ignored)
+npm run check:attw       → No problems found 🌟 (cjs-resolves-to-esm ignored — ESM-only package)
+```
+
+#### Deliberately ignored rule
+`cjs-resolves-to-esm` — this package is ESM-only. CJS consumers must use a dynamic `import()`.
+There is no CommonJS build, and adding one is out of scope.
+
+Closes #66
+
+---
+
 ### 2026-12-21 — fix/contract-cache-getorfetch-archived (issue #61: getOrFetch returns an already-archived entry as live)
 
 #### Changes
