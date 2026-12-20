@@ -9,30 +9,14 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-27 — fix/horizon-signature-non-ascii (issue #49: non-ASCII signature header crashes verification instead of returning 401)
+### 2026-12-27 — docs/transaction-batcher-sequence-numbers (issue #47: document sequence-number handling for concurrent submission)
 
 #### Changes
-- **`src/horizonEventHandler.ts`** — `verifyHorizonSignature()` now accepts only a
-  64-character hexadecimal signature (case-insensitive) after stripping the optional
-  `sha256=` prefix, then compares decoded bytes
-  (`Buffer.from(value, "hex")`) with `crypto.timingSafeEqual`. Anything else returns
-  `false`, so a 64-character header of multi-byte characters — which passes the old
-  string-length check and made `timingSafeEqual` throw
-  `RangeError: Input buffers must have the same byte length`, rejecting the async
-  handler call — now answers 401. Decoding both sides as hex also makes an uppercase
-  encoding of the correct signature verify, where the previous string comparison
-  rejected it. Header names and the HMAC algorithm are unchanged.
-- **`tests/horizonEventHandler.test.ts`** — new tests pin the acceptance
-  deliberately: non-ASCII 64-character header (handler returns 401, not a
-  rejection; `verifyHorizonSignature` returns `false` without throwing),
-  uppercase hex of the correct signature (newly accepted, at both the helper and
-  handler level), 63- and 65-character signatures, empty string, 64 non-hex ASCII
-  characters, header given as an array (valid value accepted, non-ASCII value
-  rejected), and `sha256=` prefix at the handler level.
-- **`README.md`**, **`SECURITY.md`**, module header — state the 64-hex,
-  case-insensitive acceptance rule and that non-hex headers answer 401 rather
-  than crash.
-- **`docs/claims-audit.md`** — rows 86–88 added.
+- **`docs/sequence-numbers.md`** (new) — explains why concurrent submission from one source account fails with `txBadSeq`, and documents the two practical strategies: `maxConcurrency: 1` and channel accounts. Links to Stellar developer documentation.
+- **`examples/transaction-batcher-channel-accounts.ts`** (new) — stand-in build/submit example distributing tasks across a list of channel accounts; type-checks under `npm run check:examples`.
+- **`README.md`** — Transaction Batcher section now links to the new doc and example, warns inside the batcher snippet about concurrent tasks sharing a source account, and lists both new files in the repository-structure tree.
+- **`SECURITY.md`** — `transactionBatcher` section now names the two strategies instead of the vague "implement appropriate sequence number management" placeholder.
+- **`docs/claims-audit.md`** — row 86 records the sequence-number statement as `not verified` in-repo (it rests on Stellar's documented transaction-validity rules, not on code or tests here).
 
 #### Verification
 ```
@@ -42,10 +26,9 @@ npm test                 → all tests pass
 npm run check:examples   → exit 0
 npm run check:readme-examples → all snippet(s) matched ✓
 npm run check:claims     → rows validated ✓
-npm run check:config-docs → all Config/Options properties documented ✓
 ```
 
-Closes #49
+Closes #47
 
 ### 2026-12-20 — fix/rate-limiter-config-validation (issue #36: validate limiter config and tier at creation instead of failing inside Lua)
 
