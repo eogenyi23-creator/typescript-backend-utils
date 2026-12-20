@@ -9,6 +9,41 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-23 — feat/rpc-custom-tier-70 (issue #70: widen tier type to string with validation)
+
+#### Changes
+- **`src/rpcRateLimiter.ts`** — `tier` parameter of `createRpcRateLimiter` and
+  `RpcRateLimiter.create` widened from `"public" | "authenticated"` to `string`.
+  New `validateTierName(tier)` exported function validates that the tier name is
+  non-empty and contains only characters safe for HTTP headers and Redis key
+  segments (letters, digits, `_`, `-`, `.`, `/`). Custom tier names require a
+  full `RpcRateLimiterConfig` override; missing config throws a `TypeError`.
+  Module header comment updated to describe the actual custom-tier contract.
+- **`src/index.ts`** — exports `validateTierName`.
+- **`README.md`** — custom tier usage example added under the RPC Rate Limiter
+  section.
+- **`docs/claims-audit.md`** — rows 80–81 added: custom tier gets its own
+  bucket (test-backed), and empty/typo'd tier names fail validation (test-backed).
+- **`tests/rpcRateLimiter.test.ts`** — new `custom tier support` describe block
+  with seven tests: isolated bucket from built-in tiers, bucket isolation
+  between two custom tiers, TypeError for missing config, TypeError for empty
+  tier name, TypeError for unsafe characters, `validateTierName` passing for
+  valid names, and `validateTierName` throwing for invalid names.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #70
+
+---
+
 ### 2026-12-22 — fix/contract-cache-redis-timeout-leak (issue #63: clear timeout timer after every Redis call)
 
 #### Changes

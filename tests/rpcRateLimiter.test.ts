@@ -2,7 +2,7 @@
  * Tests for the Stellar RPC / Horizon rate limiter middleware.
  */
 
-import { createRpcRateLimiter, RpcRateLimiter, RpcRequest, RpcResponse } from "../src/rpcRateLimiter.js";
+import { createRpcRateLimiter, RpcRateLimiter, RpcRequest, RpcResponse, validateTierName } from "../src/rpcRateLimiter.js";
 
 // ---------------------------------------------------------------------------
 // Mock Redis
@@ -383,6 +383,89 @@ describe("createRpcRateLimiter", () => {
       const result = await limiter.check("some-user");
       expect(result.allowed).toBe(true);
       expect(errors).toHaveLength(1);
+    });
+  });
+
+  describe("custom tier support", () => {
+    it("creates a limiter with a custom tier name and config and gives it its own bucket", async () => {
+      const customConfig = { maxTokens: 5, refillRate: 1, windowSeconds: 60 };
+      const mwCustom = createRpcRateLimiter("soroban-rpc", "service-to-service", redis as never, customConfig);
+      const mwPublic = createRpcRateLimiter("soroban-rpc", "public", redis as never);
+
+      // Exhaust the custom tier bucket for one IP
+      for (let i = 0; i < 5; i++) await mwCustom(makeReq("svc-ip"), new MockResponse(), () => {});
+      const resCustom = new MockResponse();
+      let nextCustom = false;
+      await mwCustom(makeReq("svc-ip"), resCustom, () => { nextCustom = true; });
+      expect(nextCustom).toBe(false);
+      expect(resCustom.statusCode).toBe(429);
+
+      // The public tier bucket for the same IP must still have tokens
+      const resPublic = new MockResponse();
+      let nextPublic = false;
+      await mwPublic(makeReq("svc-ip"), resPublic, () => { nextPublic = true; });
+      expect(nextPublic).toBe(true);
+    });
+
+    it("custom tier bucket is separate from public and authenticated buckets", async () => {
+      const customConfig = { maxTokens: 2, refillRate: 1, windowSeconds: 60 };
+      const mwCustom = createRpcRateLimiter("endpoint", "enterprise", redis as never, customConfig);
+      const mwAuthenticated = createRpcRateLimiter("endpoint", "authenticated", redis as never);
+
+      // Fill the enterprise tier
+      await mwCustom(makeReq("ent-ip"), new MockResponse(), () => {});
+      await mwCustom(makeReq("ent-ip"), new MockResponse(), () => {});
+      const resEnt = new MockResponse();
+      await mwCustom(makeReq("ent-ip"), resEnt, () => {});
+      expect(resEnt.statusCode).toBe(429); // enterprise exhausted
+
+      // authenticated tier for same IP is unaffected
+      const resAuth = new MockResponse();
+      let nextAuth = false;
+      await mwAuthenticated(makeReq("ent-ip"), resAuth, () => { nextAuth = true; });
+      expect(nextAuth).toBe(true);
+    });
+
+    it("throws TypeError when a custom tier is used without a full config", () => {
+      expect(() =>
+        createRpcRateLimiter("soroban-rpc", "service-to-service", redis as never)
+      ).toThrow(TypeError);
+
+      expect(() =>
+        createRpcRateLimiter("soroban-rpc", "service-to-service", redis as never, { maxTokens: 10 })
+        // missing refillRate and windowSeconds
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for an empty tier name", () => {
+      expect(() =>
+        createRpcRateLimiter("soroban-rpc", "", redis as never, { maxTokens: 10, refillRate: 1, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for a tier name with unsafe characters", () => {
+      expect(() =>
+        createRpcRateLimiter("soroban-rpc", "bad tier!", redis as never, { maxTokens: 10, refillRate: 1, windowSeconds: 60 })
+      ).toThrow(TypeError);
+
+      expect(() =>
+        createRpcRateLimiter("soroban-rpc", "tier:colon", redis as never, { maxTokens: 10, refillRate: 1, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("validateTierName passes for built-in and valid custom tier names", () => {
+      expect(() => validateTierName("public")).not.toThrow();
+      expect(() => validateTierName("authenticated")).not.toThrow();
+      expect(() => validateTierName("service-to-service")).not.toThrow();
+      expect(() => validateTierName("enterprise")).not.toThrow();
+      expect(() => validateTierName("tier_v2")).not.toThrow();
+    });
+
+    it("validateTierName throws for empty or unsafe tier names", () => {
+      expect(() => validateTierName("")).toThrow(TypeError);
+      expect(() => validateTierName("bad tier")).toThrow(TypeError);
+      expect(() => validateTierName("tier:colon")).toThrow(TypeError);
+      expect(() => validateTierName("tier*")).toThrow(TypeError);
     });
   });
 });
