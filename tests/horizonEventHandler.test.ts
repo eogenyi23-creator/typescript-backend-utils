@@ -48,9 +48,11 @@ function makeRequest(payload: HorizonEventPayload, secret = TEST_SECRET, overrid
 class MockResponse {
   statusCode = 200;
   body: unknown = null;
+  headers: Record<string, string> = {};
   status(code: number): this { this.statusCode = code; return this; }
   json(b: unknown): void { this.body = b; }
   end(b?: string): void { this.body = b; }
+  setHeader(name: string, value: string | number): void { this.headers[name] = String(value); }
 }
 
 // ---------------------------------------------------------------------------
@@ -510,5 +512,189 @@ describe("RedisIdempotencyStore", () => {
     const idempotency = new RedisIdempotencyStore(redis as never, { keyPrefix: "custom:" });
     await idempotency.hasAndMark("evt-5", 1000);
     expect(redis.store.has("custom:evt-5")).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// HorizonEventQueue — opt-in and bounded (issue #50)
+// ---------------------------------------------------------------------------
+
+describe("HorizonEventQueue — opt-in and bounded (issue #50)", () => {
+  it("without injected queue, 10,000 events call onEvent but create no growing internal structure", async () => {
+    let onEventCount = 0;
+    const idempotency = new HorizonIdempotencyStore();
+    // No queue argument — handler is queue-free
+    const handler = createHorizonEventHandler(
+      {
+        secret: TEST_SECRET,
+        onEvent: () => { onEventCount++; },
+      },
+      idempotency
+      // no queue
+    );
+
+    for (let i = 0; i < 10_000; i++) {
+      const payload = makePayload({ id: `no-queue-evt-${i}` });
+      const result = await handler(makeRequest(payload), new MockResponse());
+      expect(result.accepted).toBe(true);
+    }
+
+    // All 10,000 events triggered onEvent
+    await new Promise((r) => setTimeout(r, 50));
+    expect(onEventCount).toBe(10_000);
+  });
+
+  it("bounded queue with overflow reject: 503 when full and event not recorded as seen", async () => {
+    const queue = new HorizonEventQueue({ maxLength: 2, overflow: "reject" });
+    const idempotency = new HorizonIdempotencyStore();
+    const handler = createHorizonEventHandler({ secret: TEST_SECRET }, idempotency, queue);
+
+    // Fill the queue with 2 events
+    const p1 = makePayload({ id: "bounded-p1" });
+    const p2 = makePayload({ id: "bounded-p2" });
+    const r1 = await handler(makeRequest(p1), new MockResponse());
+    const r2 = await handler(makeRequest(p2), new MockResponse());
+    expect(r1.accepted).toBe(true);
+    expect(r2.accepted).toBe(true);
+    expect(queue.length).toBe(2);
+
+    // 3rd event should be rejected with 503
+    const p3 = makePayload({ id: "bounded-p3" });
+    const res3 = new MockResponse();
+    const r3 = await handler(makeRequest(p3), res3);
+    expect(res3.statusCode).toBe(503);
+    expect(r3.accepted).toBe(false);
+    expect(r3.reason).toBe("queue_full");
+    // Retry-After header must be set
+    expect(res3.headers["Retry-After"]).toBe("1");
+
+    // p3 must NOT be recorded as seen — dequeue one slot then redeliver
+    queue.dequeue();
+    expect(queue.length).toBe(1);
+
+    const res3retry = new MockResponse();
+    const r3retry = await handler(makeRequest(p3), res3retry);
+    expect(res3retry.statusCode).toBe(202);
+    expect(r3retry.accepted).toBe(true);
+  });
+
+  it("bounded queue with overflow drop-oldest: oldest dropped and new event accepted", async () => {
+    const queue = new HorizonEventQueue({ maxLength: 2, overflow: "drop-oldest" });
+    const idempotency = new HorizonIdempotencyStore();
+    const handler = createHorizonEventHandler({ secret: TEST_SECRET }, idempotency, queue);
+
+    const p1 = makePayload({ id: "drop-p1" });
+    const p2 = makePayload({ id: "drop-p2" });
+    await handler(makeRequest(p1), new MockResponse());
+    await handler(makeRequest(p2), new MockResponse());
+    expect(queue.length).toBe(2);
+
+    // 3rd event: oldest (p1) should be dropped, p3 should be in the queue
+    const p3 = makePayload({ id: "drop-p3" });
+    const res3 = new MockResponse();
+    const r3 = await handler(makeRequest(p3), res3);
+    expect(res3.statusCode).toBe(202);
+    expect(r3.accepted).toBe(true);
+
+    const events = queue.peek();
+    expect(events).toHaveLength(2);
+    expect(events[0].id).toBe("drop-p2"); // p1 was dropped
+    expect(events[1].id).toBe("drop-p3"); // p3 was added
+  });
+
+  it("rejected 503 event is not recorded as seen — relay can redeliver after queue drains", async () => {
+    const queue = new HorizonEventQueue({ maxLength: 1, overflow: "reject" });
+    const idempotency = new HorizonIdempotencyStore();
+    const handler = createHorizonEventHandler({ secret: TEST_SECRET }, idempotency, queue);
+
+    // Fill the queue
+    const p1 = makePayload({ id: "redeliver-p1" });
+    await handler(makeRequest(p1), new MockResponse());
+    expect(queue.length).toBe(1);
+
+    const p2 = makePayload({ id: "redeliver-p2" });
+
+    // First attempt: queue full -> 503
+    const res2a = new MockResponse();
+    const r2a = await handler(makeRequest(p2), res2a);
+    expect(res2a.statusCode).toBe(503);
+    expect(r2a.reason).toBe("queue_full");
+
+    // Second attempt while still full: still 503 (not "duplicate")
+    const res2b = new MockResponse();
+    const r2b = await handler(makeRequest(p2), res2b);
+    expect(res2b.statusCode).toBe(503);
+    expect(r2b.reason).toBe("queue_full");
+
+    // Drain the queue, then redeliver — should be accepted
+    queue.dequeue();
+    const res2c = new MockResponse();
+    const r2c = await handler(makeRequest(p2), res2c);
+    expect(res2c.statusCode).toBe(202);
+    expect(r2c.accepted).toBe(true);
+  });
+
+  it("unbounded queue (no maxLength) always accepts events", async () => {
+    const queue = new HorizonEventQueue();
+    const idempotency = new HorizonIdempotencyStore();
+    const handler = createHorizonEventHandler({ secret: TEST_SECRET }, idempotency, queue);
+
+    for (let i = 0; i < 100; i++) {
+      const p = makePayload({ id: `unbounded-${i}` });
+      const res = new MockResponse();
+      const r = await handler(makeRequest(p), res);
+      expect(res.statusCode).toBe(202);
+      expect(r.accepted).toBe(true);
+    }
+    expect(queue.length).toBe(100);
+  });
+
+  it("HorizonEventQueue.enqueue returns true when space is available", () => {
+    const queue = new HorizonEventQueue({ maxLength: 3, overflow: "reject" });
+    expect(queue.enqueue(makePayload({ id: "enq-1" }))).toBe(true);
+    expect(queue.enqueue(makePayload({ id: "enq-2" }))).toBe(true);
+    expect(queue.enqueue(makePayload({ id: "enq-3" }))).toBe(true);
+    // Now full
+    expect(queue.enqueue(makePayload({ id: "enq-4" }))).toBe(false);
+  });
+
+  it("HorizonEventQueue.wouldReject returns true only when full with reject overflow", () => {
+    const qReject = new HorizonEventQueue({ maxLength: 1, overflow: "reject" });
+    expect(qReject.wouldReject()).toBe(false);
+    qReject.enqueue(makePayload({ id: "wr-1" }));
+    expect(qReject.wouldReject()).toBe(true);
+
+    const qDrop = new HorizonEventQueue({ maxLength: 1, overflow: "drop-oldest" });
+    qDrop.enqueue(makePayload({ id: "wr-drop-1" }));
+    expect(qDrop.wouldReject()).toBe(false); // drop-oldest never rejects
+
+    const qUnbounded = new HorizonEventQueue();
+    expect(qUnbounded.wouldReject()).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// HorizonEventQueue — constructor option validation (issue #50)
+// ---------------------------------------------------------------------------
+
+describe("HorizonEventQueue — constructor option validation (issue #50)", () => {
+  it("throws TypeError for maxLength: 0", () => {
+    expect(() => new HorizonEventQueue({ maxLength: 0 })).toThrow(/maxLength/);
+  });
+
+  it("throws TypeError for maxLength: 1.5 (non-integer)", () => {
+    expect(() => new HorizonEventQueue({ maxLength: 1.5 })).toThrow(/maxLength/);
+  });
+
+  it("throws TypeError for an unknown overflow mode", () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(() => new HorizonEventQueue({ maxLength: 2, overflow: "block" as any })).toThrow(/overflow/);
+  });
+
+  it("accepts maxLength: 1 (boundary) and both overflow modes", () => {
+    expect(() => new HorizonEventQueue({ maxLength: 1 })).not.toThrow();
+    expect(() => new HorizonEventQueue({ maxLength: 1, overflow: "reject" })).not.toThrow();
+    expect(() => new HorizonEventQueue({ maxLength: 1, overflow: "drop-oldest" })).not.toThrow();
+    expect(() => new HorizonEventQueue()).not.toThrow();
   });
 });

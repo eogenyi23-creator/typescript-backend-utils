@@ -43,6 +43,17 @@ Source: [`src/horizonEventHandler.ts`](../src/horizonEventHandler.ts)
 | `now` | `() => number` | `Date.now` (handler factory: `config.now ?? Date.now`) | Clock function used for every age computation and idempotency-store timestamp. | Injecting a fixed clock makes boundary tests deterministic without fake timers; default matches wall-clock time. |
 | `onEvent` | `(payload) => void \| Promise<void>` | `undefined` | Callback invoked asynchronously for each verified event. Errors thrown by this callback are caught and logged, never propagated. | If omitted, events are verified, deduplicated, and queued but never processed by application code. |
 
+### HorizonEventQueue options (`HorizonEventQueueOptions`)
+
+Constructor options for the optional event queue passed as the third argument to `createHorizonEventHandler()` / `HorizonEventHandler.create()`. These are not part of `HorizonEventHandlerConfig`.
+
+Source: [`src/horizonEventHandler.ts`](../src/horizonEventHandler.ts)
+
+| Option | Type | Default | Meaning | Failure prevented / trade-off |
+|---|---|---|---|---|
+| `maxLength` | `number` | `undefined` (unbounded) | Maximum number of buffered events. The handler never creates a queue on its own, so this only applies to an explicitly injected queue. Must be an integer ≥ 1, otherwise a `TypeError` naming `maxLength` is thrown. | Unbounded queues grow until the process restarts; too small a bound makes the handler answer 503 (or drop events) during consumer pauses. |
+| `overflow` | `"reject" \| "drop-oldest"` | `"reject"` (constructor: `options.overflow ?? "reject"`) | Behaviour when the queue is full. `"reject"`: the handler responds 503 with `Retry-After: 1` and does not mark the event as seen, so the relay can redeliver it. `"drop-oldest"`: the oldest buffered event is discarded to make room and the new event is accepted. Must be one of the two literals, otherwise a `TypeError` naming `overflow` is thrown. | `"reject"` loses no events but pushes back on the relay; `"drop-oldest"` keeps the handler responsive at the cost of silently discarding the oldest buffered event. |
+
 ### HorizonEventHandlerConfig — `maxAgeSeconds` note
 
 The same value should be used for both `HorizonEventHandlerConfig.maxAgeSeconds` and

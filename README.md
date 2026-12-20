@@ -372,6 +372,15 @@ the raw body from `req.body` (requires `express.raw({ type: '*/*' })`) and passe
 unexpected errors to `next(err)`. For a plain Node `http` server, see
 `examples/horizon-event-receiver.ts`:
 
+The handler keeps no event buffer of its own: every accepted event goes straight
+to `onEvent`, so a long-running service does not accumulate payloads in memory
+until restart. Pass a `HorizonEventQueue` as the third argument to buffer events
+instead. The queue is boundable with `maxLength` and an `overflow` mode:
+`"reject"` answers 503 with `Retry-After: 1` when the queue is full and leaves
+the event unseen so the relay can redeliver it, while `"drop-oldest"` discards
+the oldest buffered event. Consuming the queue (via `dequeue()`) stays your
+responsibility.
+
 <!-- example: horizon-event-handler -->
 ```typescript
 import { HorizonEventHandler, expressHorizonHandler } from 'soroban-ts-sdk';
