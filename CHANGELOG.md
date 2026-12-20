@@ -9,6 +9,56 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-20 — fix/rate-limiter-trusted-proxy-hops (issue #35: stop trusting the spoofable leftmost X-Forwarded-For entry)
+
+#### Changes
+- **`src/rpcRateLimiter.ts`** — new `RpcRateLimiterOptions.trustedProxyHops`
+  (integer ≥ 1, validated at creation time with a `TypeError` naming the field).
+  When set, `resolveIdentifier()` picks the `X-Forwarded-For` entry that many
+  positions from the **right** of the list — `trustedProxyHops: 1` selects the
+  entry appended by the nearest proxy, which a client cannot forge because
+  proxies append to the right of whatever the client sent. Array-form headers
+  and comma-separated strings are both parsed by a new
+  `parseForwardedFor()` helper. When the list is shorter than the hop count or
+  the header is absent, resolution falls back to `req.ip` /
+  `req.socket.remoteAddress` instead of trusting a client-supplied entry.
+  `trustProxy: true` without `trustedProxyHops` keeps the historical leftmost
+  behaviour, but now logs one `console.warn` per process (module-level flag,
+  reset helper `_resetTrustProxyWarning()` for tests) stating that the leftmost
+  value is spoofable and recommending `trustedProxyHops`. The `trustProxy` and
+  new option doc comments, and the module header, describe the rule.
+- **`tests/rpcRateLimiter.test.ts`** — new
+  `trustedProxyHops (rightmost X-Forwarded-For selection)` describe: a spoofed
+  client-supplied prefix plus a constant proxy-appended entry shares one bucket
+  (second request 429); the bucket key equals the proxy-appended entry; the
+  array-form header and a hop count of 2 are covered; hops beyond the list
+  length and an absent header fall back to the socket/`req.ip` address;
+  `trustedProxyHops` overrides the `trustProxy` leftmost path; invalid hop
+  values throw `TypeError`; the spoofability warning fires exactly once per
+  process and not at all when `trustedProxyHops` is set. Existing leftmost
+  `trustProxy` tests are unchanged and still pass.
+- **`README.md`** — new "Behind a reverse proxy" paragraph in the RPC Rate
+  Limiter section documents `trustedProxyHops`, the fallback rule, and the
+  spoofable-leftmost caveat behind plain `trustProxy`.
+- **`SECURITY.md`** — the `rpcRateLimiter` section gains a leading bullet on
+  `X-Forwarded-For` spoofing, rightmost hop selection, and the fallback.
+- **`docs/configuration.md`** — `trustProxy` row updated and a
+  `trustedProxyHops` row added to `RpcRateLimiterOptions`.
+- **`docs/claims-audit.md`** — row 22 rewritten for the hop rule; rows 81–82
+  added.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #35
+
 ### 2026-12-20 — fix/rate-limiter-bucket-ttl (issue #37: size the Redis bucket key TTL to the full refill time)
 
 #### Changes

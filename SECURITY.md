@@ -42,6 +42,7 @@ This library has not undergone a formal security audit. It is not formally verif
 
 ### `rpcRateLimiter`
 
+- `X-Forwarded-For` handling: the leftmost entry of the header is client-supplied and therefore spoofable — a caller can send a fresh fake address on every request to obtain a fresh rate-limit bucket. Prefer `trustedProxyHops` in `RpcRateLimiterOptions`: set it to the number of trusted reverse proxies in front of your service, and the limiter resolves the client address from the `X-Forwarded-For` entry that many positions from the right (the entry appended by your nearest proxy), which the client cannot forge. `trustProxy: true` without `trustedProxyHops` keeps the historical leftmost behaviour for deployments whose proxy overwrites the whole header; the limiter logs a one-time `console.warn` flagging the spoofability. If the header list is shorter than the hop count, or the header is absent, the limiter falls back to `req.ip` / `req.socket.remoteAddress` rather than trusting a client-supplied entry.
 - The Lua token bucket script touches exactly one key per call (`KEYS[1]`), so
   each bucket lives on exactly one Redis node. In a Redis Cluster, a single-key
   script routes to the node that owns that slot — no hash-tags or cross-slot

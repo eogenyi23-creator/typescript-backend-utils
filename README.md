@@ -247,6 +247,8 @@ const limiter = RpcRateLimiter.create('soroban-rpc', redis, 'service-to-service'
 
 Tier names must consist of letters, digits, `_`, `-`, `.`, or `/`. Empty strings and names with spaces, colons, or other special characters are rejected with a `TypeError` at construction time.
 
+**Behind a reverse proxy:** set `trustedProxyHops` to the number of trusted proxies in front of your service (in `RpcRateLimiterOptions`). The limiter then resolves the client address from the `X-Forwarded-For` entry that many positions from the right of the list — with `trustedProxyHops: 1`, the entry your nearest proxy appended, which callers cannot forge because proxies append the address they saw to the right of whatever the client sent. If the list is shorter than the hop count, or the header is missing, the limiter falls back to `req.ip` / `req.socket.remoteAddress`. `trustProxy: true` without `trustedProxyHops` keeps the historical behaviour of using the leftmost (client-supplied) entry; that entry is spoofable, so the limiter logs a one-time `console.warn` recommending `trustedProxyHops`. Use plain `trustProxy` only when your proxy overwrites the entire `X-Forwarded-For` header.
+
 Hono adapter (`src/adapters/hono.ts`):
 
 <!-- example: hono-adapter -->

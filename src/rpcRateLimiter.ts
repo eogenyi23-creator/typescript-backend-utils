@@ -22,7 +22,9 @@
  * - check(identifier) for non-Express callers (job queues, gRPC, WebSocket)
  * - Framework-agnostic middleware interface (Express)
  * - Adapters: Hono (src/adapters/hono.ts), Fastify (src/adapters/fastify.ts)
- * - `trustProxy` option to safely honour X-Forwarded-For from a trusted upstream
+ * - `trustProxy` option to honour X-Forwarded-For from a trusted upstream, plus a
+ *   `trustedProxyHops` option that counts X-Forwarded-For entries from the right
+ *   (proxy-appended) so clients cannot spoof a fresh bucket per request
  * - Bucket key TTL sized to the full refill time (ceil(maxTokens / refillRate),
  *   never below windowSeconds) so a drained bucket is never reset to full early
  *   by key expiry
@@ -180,9 +182,37 @@ export interface RpcRateLimiterOptions {
    * a trusted reverse proxy (nginx, AWS ALB, Cloudflare, etc.) that sets this
    * header — otherwise clients can spoof it to bypass per-IP limits.
    *
+   * Note: with only `trustProxy: true`, the **leftmost** (client-supplied)
+   * `X-Forwarded-For` entry is used, and that entry is spoofable — a client
+   * can send a fresh fake address on every request to get a fresh bucket. A
+   * one-time `console.warn` reminds you of this. Prefer `trustedProxyHops`,
+   * which counts entries from the right (the proxy-appended end) and cannot be
+   * influenced by the client.
+   *
    * Default: false (uses req.ip / req.socket.remoteAddress only)
    */
   trustProxy?: boolean;
+
+  /**
+   * Number of trusted reverse proxies in front of the service. When set, the
+   * client address is taken from the `X-Forwarded-For` entry that many
+   * positions from the **right** of the list — `trustedProxyHops: 1` selects
+   * the entry appended by the nearest proxy, which the client cannot forge
+   * (a proxy appends the address it actually saw to the right of whatever the
+   * client sent). Values must be integers ≥ 1; anything else throws a
+   * `TypeError` at creation time.
+   *
+   * If the `X-Forwarded-For` list is shorter than the number of hops (or the
+   * header is absent), the middleware falls back to `req.ip` /
+   * `req.socket.remoteAddress`.
+   *
+   * When `trustedProxyHops` is set, it takes precedence over the leftmost
+   * behaviour of `trustProxy: true`.
+   *
+   * Default: undefined (leftmost X-Forwarded-For entry when `trustProxy` is
+   * true; direct socket address otherwise)
+   */
+  trustedProxyHops?: number;
 
   /**
    * Called instead of `console.error` when a Redis error occurs.
@@ -229,6 +259,33 @@ export interface RpcRateLimiterOptions {
 let _unknownIdentifierWarned = false;
 
 /**
+ * Tracks whether the trustProxy/leftmost spoofability warning has already been
+ * logged to avoid flooding logs. Reset between tests if needed.
+ */
+let _trustProxyLeftmostWarned = false;
+
+/**
+ * Resets the once-per-process trustProxy leftmost-spoofability warning flag.
+ * Exported for use in tests only; do not call in production code.
+ */
+export function _resetTrustProxyWarning(): void {
+  _trustProxyLeftmostWarned = false;
+}
+
+/**
+ * Splits an `X-Forwarded-For` header value (single comma-separated string,
+ * array of strings, or undefined) into a trimmed list of addresses.
+ */
+function parseForwardedFor(forwarded: string | string[] | undefined): string[] {
+  const raw = Array.isArray(forwarded) ? forwarded.join(",") : forwarded;
+  if (typeof raw !== "string" || raw.length === 0) return [];
+  return raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+/**
  * Resets the once-per-process unknown-identifier warning flag.
  * Exported for use in tests only; do not call in production code.
  */
@@ -239,18 +296,47 @@ export function _resetUnknownIdentifierWarning(): void {
 /**
  * Resolves the real client identifier from the request.
  *
- * If `trustProxy` is true the leftmost (client-supplied) IP in
- * `X-Forwarded-For` is used, which is the de-facto standard set by trusted
- * reverse proxies. When false, the direct socket address is used.
+ * Resolution order:
+ *
+ * 1. `trustedProxyHops` (when set) — the `X-Forwarded-For` entry that many
+ *    positions from the right of the list. `trustedProxyHops: 1` selects the
+ *    entry appended by the nearest trusted proxy; the client cannot forge it
+ *    because proxies append to the right of whatever the client sent. If the
+ *    list is shorter than the hop count (or the header is absent), resolution
+ *    falls through to the direct socket address.
+ * 2. `trustProxy: true` (without `trustedProxyHops`) — the leftmost
+ *    (client-supplied) `X-Forwarded-For` entry. This is spoofable: a client
+ *    can send a fresh fake address on every request. A one-time `console.warn`
+ *    flags this to operators.
+ * 3. Otherwise — `req.ip` / `req.socket.remoteAddress`.
  *
  * Returns `null` when no identifier can be resolved (no IP, no socket address,
- * and X-Forwarded-For is absent or trustProxy is false).
+ * and X-Forwarded-For is absent or unusable).
  */
-function resolveIdentifier(req: RpcRequest, trustProxy: boolean): string | null {
-  if (trustProxy) {
-    const forwarded = req.headers["x-forwarded-for"];
-    const first = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-    if (first) return first.split(",")[0].trim();
+function resolveIdentifier(
+  req: RpcRequest,
+  trustProxy: boolean,
+  trustedProxyHops?: number
+): string | null {
+  if (trustedProxyHops !== undefined) {
+    const list = parseForwardedFor(req.headers["x-forwarded-for"]);
+    const index = list.length - trustedProxyHops;
+    if (index >= 0 && index < list.length) return list[index];
+    // List shorter than the hop count (or header absent): fall through to the
+    // direct socket address rather than trusting a client-supplied entry.
+  } else if (trustProxy) {
+    if (!_trustProxyLeftmostWarned) {
+      _trustProxyLeftmostWarned = true;
+      console.warn(
+        "[RpcRateLimiter] trustProxy: true resolves the client IP from the leftmost " +
+        "(client-supplied) X-Forwarded-For entry, which is spoofable — a caller can send " +
+        "a fresh fake address per request to get a fresh rate-limit bucket. " +
+        "Set trustedProxyHops to the number of trusted reverse proxies in front of this " +
+        "service to select the proxy-appended entry instead."
+      );
+    }
+    const list = parseForwardedFor(req.headers["x-forwarded-for"]);
+    if (list.length > 0) return list[0];
   }
   const direct = req.ip ?? req.socket?.remoteAddress;
   if (direct !== undefined && direct !== null) return direct;
@@ -338,11 +424,22 @@ export function createRpcRateLimiter(
   const baseConfig: RpcRateLimiterConfig = builtIn ?? (config as RpcRateLimiterConfig);
   const resolvedConfig: RpcRateLimiterConfig = { ...baseConfig, ...config };
   const trustProxy = options.trustProxy ?? false;
+  const trustedProxyHops = options.trustedProxyHops;
+  if (
+    trustedProxyHops !== undefined &&
+    (typeof trustedProxyHops !== "number" ||
+      !Number.isInteger(trustedProxyHops) ||
+      trustedProxyHops < 1)
+  ) {
+    throw new TypeError(
+      `RpcRateLimiter: trustedProxyHops must be an integer >= 1, got ${JSON.stringify(trustedProxyHops)}`
+    );
+  }
   const failOpen = options.failOpen ?? true;
   const onUnknownIdentifier = options.onUnknownIdentifier ?? "unknown-bucket";
 
   return async (req: RpcRequest, res: RpcResponse, next: NextFunction): Promise<void> => {
-    const resolved = resolveIdentifier(req, trustProxy);
+    const resolved = resolveIdentifier(req, trustProxy, trustedProxyHops);
 
     // Handle unresolvable identifiers
     let identifier: string;

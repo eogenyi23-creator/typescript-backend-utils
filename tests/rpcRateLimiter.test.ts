@@ -2,7 +2,7 @@
  * Tests for the Stellar RPC / Horizon rate limiter middleware.
  */
 
-import { createRpcRateLimiter, RpcRateLimiter, RpcRequest, RpcResponse, _resetUnknownIdentifierWarning, validateTierName, computeBucketTtlSeconds, type RpcRateLimiterConfig } from "../src/rpcRateLimiter.js";
+import { createRpcRateLimiter, RpcRateLimiter, RpcRequest, RpcResponse, _resetUnknownIdentifierWarning, _resetTrustProxyWarning, validateTierName, computeBucketTtlSeconds, type RpcRateLimiterConfig } from "../src/rpcRateLimiter.js";
 
 // ---------------------------------------------------------------------------
 // Mock Redis
@@ -288,6 +288,137 @@ describe("createRpcRateLimiter", () => {
       await mw(req, res, () => { next = true; });
       expect(next).toBe(false);
       expect(res.statusCode).toBe(429);
+    });
+  });
+
+  describe("trustedProxyHops (rightmost X-Forwarded-For selection)", () => {
+    /** Runs one request and returns the Redis bucket key the middleware used. */
+    async function captureBucketKey(
+      options: { trustedProxyHops?: number; trustProxy?: boolean },
+      req: RpcRequest,
+      endpoint = "hops-ep"
+    ): Promise<string> {
+      let bucketKey = "";
+      const spyRedis = {
+        async eval(
+          _script: string,
+          _numKeys: number,
+          key: string,
+          _maxTokens: string,
+          _refillRate: string,
+          _nowMs: string,
+          _ttl: string
+        ): Promise<[number, number, number]> {
+          bucketKey = key;
+          return [1, 59, 0];
+        },
+      };
+      const mw = createRpcRateLimiter(endpoint, "public", spyRedis as never, { maxTokens: 1 }, options);
+      await mw(req, new MockResponse(), () => {});
+      expect(bucketKey).not.toBe("");
+      return bucketKey;
+    }
+
+    it("trustedProxyHops: 1 rate-limits a spoofed X-Forwarded-For by the proxy-appended address", async () => {
+      const mw = createRpcRateLimiter("soroban-rpc", "public", redis as never, { maxTokens: 1 }, {
+        trustedProxyHops: 1,
+      });
+      // Two requests: identical proxy-appended entry (203.0.113.7), different
+      // client-supplied spoofs. They must share one bucket.
+      const req1: RpcRequest = { headers: { "x-forwarded-for": "9.9.9.9, 203.0.113.7" }, ip: "10.9.9.9" };
+      const req2: RpcRequest = { headers: { "x-forwarded-for": "8.8.4.4, 203.0.113.7" }, ip: "10.9.9.9" };
+      await mw(req1, new MockResponse(), () => {});
+      const res = new MockResponse();
+      let next = false;
+      await mw(req2, res, () => { next = true; });
+      expect(next).toBe(false);
+      expect(res.statusCode).toBe(429);
+    });
+
+    it("trustedProxyHops: 1 keys the bucket on the proxy-appended entry, not the client-supplied one", async () => {
+      const req: RpcRequest = { headers: { "x-forwarded-for": "9.9.9.9, 203.0.113.7" } };
+      const key = await captureBucketKey({ trustedProxyHops: 1 }, req, "hops-key");
+      expect(key).toBe("rl:hops-key:public:203.0.113.7");
+    });
+
+    it("trustedProxyHops works without trustProxy and with an array-form X-Forwarded-For header", async () => {
+      const req: RpcRequest = { headers: { "x-forwarded-for": ["9.9.9.9, 203.0.113.7"] }, ip: "10.9.9.9" };
+      const key = await captureBucketKey({ trustedProxyHops: 1 }, req, "hops-array");
+      expect(key).toBe("rl:hops-array:public:203.0.113.7");
+    });
+
+    it("trustedProxyHops: 2 selects the entry two positions from the right", async () => {
+      const req: RpcRequest = { headers: { "x-forwarded-for": "9.9.9.9, 198.51.100.3, 203.0.113.7" } };
+      const key = await captureBucketKey({ trustedProxyHops: 2 }, req, "hops-two");
+      expect(key).toBe("rl:hops-two:public:198.51.100.3");
+    });
+
+    it("trustedProxyHops larger than the list length falls back to the socket address", async () => {
+      const req: RpcRequest = {
+        headers: { "x-forwarded-for": "9.9.9.9, 203.0.113.7" },
+        socket: { remoteAddress: "192.168.1.9" },
+      };
+      const key = await captureBucketKey({ trustedProxyHops: 5 }, req, "hops-short");
+      expect(key).toBe("rl:hops-short:public:192.168.1.9");
+    });
+
+    it("trustedProxyHops falls back to the socket address when the header is absent", async () => {
+      const req: RpcRequest = { headers: {}, ip: "10.0.0.77" };
+      const key = await captureBucketKey({ trustedProxyHops: 1 }, req, "hops-absent");
+      expect(key).toBe("rl:hops-absent:public:10.0.0.77");
+    });
+
+    it("trustedProxyHops takes precedence over the trustProxy leftmost behaviour", async () => {
+      const req: RpcRequest = { headers: { "x-forwarded-for": "9.9.9.9, 203.0.113.7" } };
+      const key = await captureBucketKey({ trustProxy: true, trustedProxyHops: 1 }, req, "hops-prec");
+      expect(key).toBe("rl:hops-prec:public:203.0.113.7");
+    });
+
+    it("throws a TypeError for a non-integer or non-positive trustedProxyHops", () => {
+      expect(() =>
+        createRpcRateLimiter("soroban-rpc", "public", redis as never, { maxTokens: 1 }, { trustedProxyHops: 0 })
+      ).toThrow(TypeError);
+      expect(() =>
+        createRpcRateLimiter("soroban-rpc", "public", redis as never, { maxTokens: 1 }, { trustedProxyHops: 1.5 })
+      ).toThrow(TypeError);
+      expect(() =>
+        createRpcRateLimiter("soroban-rpc", "public", redis as never, { maxTokens: 1 }, { trustedProxyHops: Number.NaN })
+      ).toThrow(TypeError);
+    });
+
+    it("warns exactly once per process that the trustProxy leftmost value is spoofable", async () => {
+      _resetTrustProxyWarning();
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const mw = createRpcRateLimiter("soroban-rpc", "public", redis as never, { maxTokens: 60 }, {
+          trustProxy: true,
+        });
+        const req: RpcRequest = { headers: { "x-forwarded-for": "203.0.113.1" } };
+        await mw(req, new MockResponse(), () => {});
+        await mw(req, new MockResponse(), () => {});
+        const spoofableCalls = warn.mock.calls.filter((args) =>
+          String(args[0]).includes("spoofable")
+        );
+        expect(spoofableCalls).toHaveLength(1);
+        expect(String(spoofableCalls[0][0])).toContain("trustedProxyHops");
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it("does not log the leftmost spoofability warning when trustedProxyHops is set", async () => {
+      _resetTrustProxyWarning();
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const mw = createRpcRateLimiter("soroban-rpc", "public", redis as never, { maxTokens: 60 }, {
+          trustedProxyHops: 1,
+        });
+        const req: RpcRequest = { headers: { "x-forwarded-for": "9.9.9.9, 203.0.113.7" } };
+        await mw(req, new MockResponse(), () => {});
+        expect(warn.mock.calls.filter((args) => String(args[0]).includes("spoofable"))).toHaveLength(0);
+      } finally {
+        warn.mockRestore();
+      }
     });
   });
 
