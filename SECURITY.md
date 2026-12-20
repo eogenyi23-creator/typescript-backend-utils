@@ -113,5 +113,4 @@ resolvable source address.
 
 - Transaction signing should happen before passing tasks to the batcher. Do not pass
   unencrypted private keys through task closures.
-- Implement appropriate sequence number management to avoid `txBadSeq` errors under
-  concurrent submission.
+- Transactions from one source account must carry consecutive sequence numbers. Concurrent submission from the same account will mostly fail with `txBadSeq`. Use `maxConcurrency: 1` to serialise tasks for a single account, or use separate funded channel accounts — one per concurrency slot — so each account's sequence advances independently. See [`docs/sequence-numbers.md`](docs/sequence-numbers.md) for a full explanation.
