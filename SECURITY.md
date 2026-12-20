@@ -57,6 +57,29 @@ This library has not undergone a formal security audit. It is not formally verif
   `limiter.check()` internally and share the same Redis buckets as the Express
   middleware. No separate configuration is needed for adapter-level rate limiting.
 
+#### Unknown client identifier (unresolvable IP)
+
+When a request arrives with no resolvable IP address (no `req.ip`, no
+`req.socket?.remoteAddress`, and no `X-Forwarded-For` when `trustProxy` is
+false), `resolveIdentifier` returns `null`. The `onUnknownIdentifier` option
+in `RpcRateLimiterOptions` controls what happens next:
+
+- **`"unknown-bucket"` (default)** — all such requests share one bucket,
+  keyed `rl:<endpoint>:<tier>:unknown`. This means unrelated callers whose
+  address cannot be resolved are limited together, and an attacker that can
+  suppress its address can exhaust the shared pool to deny service to other
+  unidentified callers. A warning is logged once per process via
+  `console.warn` so the fallback is visible to operators.
+
+- **`"reject"`** — the middleware responds 429 immediately without consuming
+  any bucket tokens and without calling Redis. Use this in deployments where
+  unresolvable addresses are unexpected (e.g. behind a proxy that always sets
+  `X-Forwarded-For`) and shared lockout is not acceptable.
+
+The default preserves historical behaviour. Deployments that require strict
+per-caller isolation should use `"reject"` and ensure every request carries a
+resolvable source address.
+
 ### `horizonEventHandler`
 
 - Uses `crypto.timingSafeEqual` for HMAC-SHA256 signature verification against the

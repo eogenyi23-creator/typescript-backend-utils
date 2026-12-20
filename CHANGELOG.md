@@ -9,6 +9,44 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-23 — feat/rpc-unknown-identifier-69 (issue #69: onUnknownIdentifier option to reject or bucket unresolvable IPs)
+
+#### Changes
+- **`src/rpcRateLimiter.ts`** — `resolveIdentifier()` now returns `string | null`
+  instead of falling through to `"unknown"`. When the return value is `null`,
+  `createRpcRateLimiter` applies the new `onUnknownIdentifier` option from
+  `RpcRateLimiterOptions`:
+  - `"unknown-bucket"` (default) — preserves existing behaviour: all
+    unresolvable addresses share the `rl:<endpoint>:<tier>:unknown` bucket.
+    A `console.warn` fires once per process so the fallback is visible to
+    operators.
+  - `"reject"` — the middleware responds 429 immediately without calling
+    Redis and without consuming any bucket's tokens.
+  New exported helper `_resetUnknownIdentifierWarning()` resets the
+  once-per-process flag between tests.
+- **`SECURITY.md`** — new "Unknown client identifier" subsection under
+  `rpcRateLimiter` documents the default bucket-aggregation risk and when to
+  use `"reject"`.
+- **`docs/claims-audit.md`** — rows 78–79 added for the two modes.
+- **`tests/rpcRateLimiter.test.ts`** — new `onUnknownIdentifier` describe
+  block with four tests: default bucket behaviour, strict-mode 429 without
+  Redis call, strict mode does not affect known-IP callers, and once-per-
+  process warning.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #69
+
+---
+
 ### 2026-12-22 — fix/contract-cache-redis-timeout-leak (issue #63: clear timeout timer after every Redis call)
 
 #### Changes
