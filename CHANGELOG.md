@@ -9,6 +9,35 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-20 — fix/rate-limiter-retry-after-header (issue #38: send the standard Retry-After header on 429 responses)
+
+#### Changes
+- **`src/rpcRateLimiter.ts`** — the `!allowed` branch now also sets the
+  standard `Retry-After` header to the same whole-seconds value as the existing
+  `X-RateLimit-Retry-After`, so HTTP clients, proxies, and SDKs that read only
+  the standard header honour the backoff. `X-RateLimit-Retry-After` is kept
+  unchanged for existing consumers. The module header lists the behaviour. No
+  change to the JSON body or the other headers.
+- **`tests/rpcRateLimiter.test.ts`** — two new tests: on a 429 both headers are
+  present with the same positive value, and on an allowed request neither
+  `Retry-After` nor `X-RateLimit-Retry-After` is set.
+- **`README.md`** — the RPC Rate Limiter intro now states that rejected requests
+  carry both headers with the same value.
+- **`docs/claims-audit.md`** — row 21 updated to cover both headers and the
+  allowed-request absence.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #38
+
 ### 2026-12-20 — fix/rate-limiter-trusted-proxy-hops (issue #35: stop trusting the spoofable leftmost X-Forwarded-For entry)
 
 #### Changes

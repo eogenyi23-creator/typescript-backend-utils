@@ -28,6 +28,8 @@
  * - Bucket key TTL sized to the full refill time (ceil(maxTokens / refillRate),
  *   never below windowSeconds) so a drained bucket is never reset to full early
  *   by key expiry
+ * - 429 responses carry the standard `Retry-After` header (plus the historical
+ *   `X-RateLimit-Retry-After`) with the same whole-seconds value
  */
 
 import type { Redis } from "ioredis";
@@ -477,6 +479,9 @@ export function createRpcRateLimiter(
       res.setHeader("X-RateLimit-Window", resolvedConfig.windowSeconds);
 
       if (!allowed) {
+        // Standard header for HTTP clients, proxies, and SDKs, plus the
+        // X-RateLimit-* variant kept for backward compatibility — same value.
+        res.setHeader("Retry-After", retryAfter);
         res.setHeader("X-RateLimit-Retry-After", retryAfter);
         res.status(429).end(
           JSON.stringify({

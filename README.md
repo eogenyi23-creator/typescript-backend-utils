@@ -199,8 +199,11 @@ if (result === undefined) {
 ### RPC Rate Limiter
 
 Respect Stellar RPC and Horizon rate limits without dropping requests.
-`RpcRateLimiter.create` takes the endpoint name, a Redis client, a tier string
-(`'public'` or `'authenticated'`), and an optional config override:
+Rejected requests get a 429 with both the standard `Retry-After` header and the
+`X-RateLimit-Retry-After` variant carrying the same whole-seconds value, so
+HTTP clients, proxies, and SDKs that only read the standard header back off
+correctly. `RpcRateLimiter.create` takes the endpoint name, a Redis client, a
+tier string (`'public'` or `'authenticated'`), and an optional config override:
 
 <!-- example: rpc-rate-limiter -->
 ```typescript

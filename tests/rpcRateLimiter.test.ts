@@ -107,6 +107,26 @@ describe("createRpcRateLimiter", () => {
       expect(typeof res.headers["X-RateLimit-Retry-After"]).toBe("number");
     });
 
+    it("sets the standard Retry-After header on 429 with the same value as X-RateLimit-Retry-After", async () => {
+      const mw = createRpcRateLimiter("soroban-rpc", "public", redis as never);
+      for (let i = 0; i < 60; i++) await mw(makeReq("10.0.0.21"), new MockResponse(), () => {});
+      const res = new MockResponse();
+      await mw(makeReq("10.0.0.21"), res, () => {});
+      expect(res.statusCode).toBe(429);
+      expect(res.headers["Retry-After"]).toBe(res.headers["X-RateLimit-Retry-After"]);
+      expect(typeof res.headers["Retry-After"]).toBe("number");
+      expect((res.headers["Retry-After"] as number)).toBeGreaterThan(0);
+    });
+
+    it("sets neither Retry-After nor X-RateLimit-Retry-After on an allowed request", async () => {
+      const mw = createRpcRateLimiter("soroban-rpc", "public", redis as never);
+      const res = new MockResponse();
+      await mw(makeReq("10.0.0.22"), res, () => {});
+      expect(res.statusCode).toBe(200);
+      expect(res.headers["Retry-After"]).toBeUndefined();
+      expect(res.headers["X-RateLimit-Retry-After"]).toBeUndefined();
+    });
+
     it("sets informational rate-limit headers on allowed requests", async () => {
       const mw = createRpcRateLimiter("soroban-rpc", "public", redis as never);
       const res = new MockResponse();
