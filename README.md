@@ -200,6 +200,18 @@ void handleJobQueueMessage('user-abc');
 
 **Framework adapters** are available for Hono and Fastify. Both call `limiter.check()` internally and share buckets with the Express middleware.
 
+**Custom tiers:** pass any non-empty, header/key-safe string as the tier name along with a full `RpcRateLimiterConfig` to get an isolated bucket for that tier:
+
+```typescript
+const limiter = RpcRateLimiter.create('soroban-rpc', redis, 'service-to-service', {
+  maxTokens: 1000,
+  refillRate: 100 / 60,
+  windowSeconds: 60,
+});
+```
+
+Tier names must consist of letters, digits, `_`, `-`, `.`, or `/`. Empty strings and names with spaces, colons, or other special characters are rejected with a `TypeError` at construction time.
+
 Hono adapter (`src/adapters/hono.ts`):
 
 <!-- example: hono-adapter -->

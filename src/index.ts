@@ -28,6 +28,7 @@ export {
 export {
   RpcRateLimiter,
   createRpcRateLimiter,
+  validateTierName,
   type RpcRateLimiterConfig,
   type RpcRateLimiterOptions,
   type RateLimitResult,
