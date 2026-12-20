@@ -9,6 +9,39 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-22 — fix/ledger-tracker-monotonic (issue #65: LedgerSequenceTracker can move backwards)
+
+#### Changes
+- **`src/contractCache.ts`** — `LedgerSequenceTracker.current()` and `seed()` are now
+  monotonically non-decreasing. Both paths apply `seq >= this.cachedSequence` before
+  updating the stored value; a lower value is silently ignored and, critically, does not
+  refresh `lastFetchedAt` (so the existing poll-interval logic is unaffected). Previously
+  a slow RPC response arriving after a faster one, or `set()` calling `seed(fetchedAtLedger)`
+  with a stale ledger from an older cached entry, could lower the known sequence and make
+  an already-expired entry appear live again via `_checkLiveness()`.
+- **`tests/contractCache.test.ts`** — three new tests in `LedgerSequenceTracker`:
+  - Two overlapping fetches resolving out of order leave the higher value.
+  - `seed(100)` after `seed(200)` keeps 200 and does not refresh `lastFetchedAt`.
+  - `seed` with an equal value is accepted and does advance `lastFetchedAt`.
+  One new test in `ContractCache — basic get/set`:
+  - Writing a stale entry (`fetchedAtLedger=800`) after the tracker has advanced to 1100
+    leaves the tracker at 1100 and the originally-stored entry is still returned as archived.
+- **`docs/claims-audit.md`** — rows 75–77 added.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #65
+
+---
+
 ### 2026-12-21 — fix/contract-cache-getorfetch-archived (issue #61: getOrFetch returns an already-archived entry as live)
 
 #### Changes
