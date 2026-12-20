@@ -149,6 +149,26 @@ export interface ContractCacheConfig {
    * const cache = new ContractCache({ notFoundTtlSeconds: 60 });
    */
   notFoundTtlSeconds?: number;
+  /**
+   * Namespace prefix for every Redis key written by this cache instance.
+   * Default: `"soroban:"` — matching the historical format
+   * `soroban:<contractId>:<storageKey>`.
+   *
+   * Setting a unique prefix per service lets multiple services share one Redis
+   * instance without their entries colliding.
+   *
+   * @example
+   * // Service A
+   * const cache = new ContractCache({ keyPrefix: "svc-a:" });
+   * // Service B  — same Redis, different namespace
+   * const cache = new ContractCache({ keyPrefix: "svc-b:" });
+   *
+   * @note Redis Cluster: `invalidateContract()` uses `SCAN` which scans only
+   * the keyspace of a single Redis node. In a cluster, keys are sharded across
+   * nodes, so a single `SCAN` will not find all keys. `invalidateContract()` is
+   * not supported in Redis Cluster deployments.
+   */
+  keyPrefix?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -258,8 +278,18 @@ export class LedgerSequenceTracker {
 // Utilities
 // ---------------------------------------------------------------------------
 
-export function encodeContractKey(key: ContractStateKey): string {
-  return `soroban:${key.contractId}:${key.storageKey}`;
+export function encodeContractKey(key: ContractStateKey, keyPrefix = "soroban:"): string {
+  return `${keyPrefix}${key.contractId}:${key.storageKey}`;
+}
+
+/**
+ * Escapes a string for use as a Redis SCAN MATCH glob pattern.
+ * Redis glob characters are: `*`, `?`, `[`, `]`, `\`.
+ * We escape them with a backslash so a contractId containing these
+ * characters does not accidentally match unrelated keys.
+ */
+export function escapeRedisGlob(str: string): string {
+  return str.replace(/[*?[\]\\]/g, "\\$&");
 }
 
 // ---------------------------------------------------------------------------
@@ -521,6 +551,21 @@ export class LRUCache<T> {
 
   get size(): number { return this.store.size; }
   clear(): void { this.store.clear(); }
+
+  /**
+   * Deletes all entries whose key starts with `prefix` and returns the number
+   * removed. Removal never refreshes recency, consistent with `delete()`.
+   */
+  deleteByPrefix(prefix: string): number {
+    let count = 0;
+    for (const key of Array.from(this.store.keys())) {
+      if (key.startsWith(prefix)) {
+        this.store.delete(key);
+        count++;
+      }
+    }
+    return count;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -586,6 +631,7 @@ export class ContractCache {
   private readonly fallbackTtl: number;
   private readonly avgLedgerCloseSecs: number;
   private readonly notFoundTtl: number;
+  private readonly keyPrefix: string;
   private readonly stampede: StampedeLock;
   readonly ledgerTracker: LedgerSequenceTracker | null;
 
@@ -600,6 +646,7 @@ export class ContractCache {
     this.fallbackTtl = config.fallbackTtlSeconds ?? 30;
     this.avgLedgerCloseSecs = config.avgLedgerCloseSecs ?? 5;
     this.notFoundTtl = config.notFoundTtlSeconds ?? 0;
+    this.keyPrefix = config.keyPrefix ?? "soroban:";
     this.stampede = new StampedeLock();
     this.ledgerTracker = ledgerTracker;
   }
@@ -682,7 +729,7 @@ export class ContractCache {
   async get<T>(
     key: ContractStateKey
   ): Promise<StoredEntry<T> | ArchivedEntryResult | NotFoundResult | undefined> {
-    const cacheKey = encodeContractKey(key);
+    const cacheKey = encodeContractKey(key, this.keyPrefix);
 
     // --- L1 ---
     const l1Raw = this.l1.get(cacheKey);
@@ -763,7 +810,7 @@ export class ContractCache {
    * If a not-found marker exists for this key, `set()` replaces it.
    */
   async set<T>(key: ContractStateKey, entry: SorobanEntryResult<T>): Promise<void> {
-    const cacheKey = encodeContractKey(key);
+    const cacheKey = encodeContractKey(key, this.keyPrefix);
     const wallClockTtl = this._toWallClockTtl(
       entry.liveUntilLedgerSeq,
       entry.fetchedAtLedger
@@ -814,13 +861,72 @@ export class ContractCache {
 
   /** Deletes a contract state entry from both L1 and L2. */
   async delete(key: ContractStateKey): Promise<void> {
-    const cacheKey = encodeContractKey(key);
+    const cacheKey = encodeContractKey(key, this.keyPrefix);
     this.l1.delete(cacheKey);
     if (this.redis) {
       try {
         await this._redisWithTimeout(() => this.redis!.del(cacheKey));
       } catch { /* non-fatal */ }
     }
+  }
+
+  /**
+   * Removes all cached entries for `contractId` from L1 and Redis.
+   *
+   * Returns the total number of entries removed (L1 count + Redis count; an
+   * entry present in both tiers is counted twice).
+   *
+   * L1 is always cleared synchronously. Redis is scanned with SCAN/MATCH in
+   * batches of `count` (default 100) and unlinked with UNLINK (non-blocking
+   * delete). Redis failures are tolerated — L1 is still cleared and the
+   * removed L1 count is still returned.
+   *
+   * **Redis Cluster note:** `SCAN` on a single Redis node only covers that
+   * node's keyspace. In a cluster, keys are sharded across nodes, so
+   * `invalidateContract()` will not find all keys. It is not supported in
+   * Redis Cluster deployments.
+   *
+   * @param contractId The Soroban contract address (C…) to invalidate.
+   * @param scanCount  SCAN COUNT hint per cursor page (default: 100).
+   * @returns Total entries removed across L1 and Redis.
+   */
+  async invalidateContract(contractId: string, scanCount = 100): Promise<number> {
+    // The prefix for all keys belonging to this contract is:
+    //   <keyPrefix><contractId>:
+    const contractPrefix = `${this.keyPrefix}${contractId}:`;
+
+    // --- L1: iterate in-memory map, delete all keys with this prefix ---
+    const l1Removed = this.l1.deleteByPrefix(contractPrefix);
+
+    // --- L2: Redis SCAN + UNLINK ---
+    if (!this.redis) return l1Removed;
+
+    const matchPattern = `${escapeRedisGlob(this.keyPrefix)}${escapeRedisGlob(contractId)}:*`;
+    let redisRemoved = 0;
+    let cursor = "0";
+
+    try {
+      // Collect all matching keys first across all cursor pages, then
+      // unlink in one batch. This avoids cursor instability when keys are
+      // deleted mid-scan and matches the behaviour of redis-cli --scan.
+      const toDelete: string[] = [];
+      do {
+        let keys: string[];
+        [cursor, keys] = await this._redisWithTimeout(() =>
+          this.redis!.scan(cursor, "MATCH", matchPattern, "COUNT", scanCount)
+        );
+        toDelete.push(...keys);
+      } while (cursor !== "0");
+
+      if (toDelete.length > 0) {
+        await this._redisWithTimeout(() => this.redis!.unlink(...toDelete));
+        redisRemoved = toDelete.length;
+      }
+    } catch {
+      // Redis failure is non-fatal — L1 has already been cleared.
+    }
+
+    return l1Removed + redisRemoved;
   }
 
   /**
@@ -864,7 +970,7 @@ export class ContractCache {
       return { entryArchived: false, value: (cached as StoredEntry<T>).value };
     }
 
-    const cacheKey = encodeContractKey(key);
+    const cacheKey = encodeContractKey(key, this.keyPrefix);
     return this.stampede.coalesce(cacheKey, async () => {
       // Double-check after acquiring lock
       const rechecked = await this.get<T>(key);

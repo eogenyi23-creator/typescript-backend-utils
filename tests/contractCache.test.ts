@@ -16,6 +16,7 @@ import {
   ContractCache,
   LedgerSequenceTracker,
   encodeContractKey,
+  escapeRedisGlob,
   serializeCacheValue,
   deserializeCacheValue,
   ContractStateKey,
@@ -86,6 +87,42 @@ class MockRedis {
     const existed = this.store.has(key);
     this.store.delete(key);
     return existed ? 1 : 0;
+  }
+
+  async scan(cursor: string, _matchKw: string, pattern: string, _countKw: string, count: number): Promise<[string, string[]]> {
+    await this.delay();
+    if (this.shouldError) throw new Error("Redis connection error");
+    // Simple non-cursor mock: return all matching keys on cursor "0", then "0" to signal done
+    if (cursor !== "0") return ["0", []];
+    const glob = pattern.replace(/\\\*/g, "\x00").replace(/\\\?/g, "\x01").replace(/\*/, ".*").replace(/\?/, ".").replace(/\x00/g, "*").replace(/\x01/g, "?");
+    // For tests: convert Redis glob to a regex. Simplified: only handle '*' wildcard
+    const regexPattern = pattern
+      .replace(/\\\[/g, "\x02").replace(/\\\]/g, "\x03")
+      .replace(/\\\*/g, "\x04").replace(/\\\?/g, "\x05")
+      .replace(/\\\\/g, "\x06")
+      .replace(/[.*+^${}()|[\]\\]/g, "\\$&")
+      .replace(/\*/g, ".*").replace(/\?/g, ".")
+      .replace(/\x02/g, "\\[").replace(/\x03/g, "\\]")
+      .replace(/\x04/g, "\\*").replace(/\x05/g, "\\?")
+      .replace(/\x06/g, "\\\\");
+    const re = new RegExp(`^${regexPattern}$`);
+    const allKeys = Array.from(this.store.keys()).filter((k) => re.test(k));
+    // Return in pages of `count`
+    return ["0", allKeys.slice(0, count)];
+  }
+
+  async unlink(...keys: string[]): Promise<number> {
+    await this.delay();
+    if (this.shouldError) throw new Error("Redis connection error");
+    let count = 0;
+    for (const key of keys) {
+      if (this.store.has(key)) { this.store.delete(key); count++; }
+    }
+    return count;
+  }
+
+  keys(): string[] {
+    return Array.from(this.store.keys());
   }
 }
 
