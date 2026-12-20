@@ -28,6 +28,12 @@
  * - In-memory idempotency store for single-instance deployments
  * - Redis-backed idempotency store using `SET NX EX` for multi-instance use
  * - Returns 202 Accepted immediately; fires `onEvent` callback asynchronously
+ * - `onEvent` failures never change the 202 response: sync throws and rejected
+ *   promises are reported to `config.onError` when provided (errors thrown by
+ *   `onError` itself are swallowed) and otherwise to `console.error`. Because
+ *   the event is marked seen before `onEvent` runs, delivery to `onEvent` is
+ *   at most once — persist the event inside `onEvent` if you need stronger
+ *   guarantees
  * - Opt-in event queue (`HorizonEventQueue`): no queue is created unless one is
  *   passed, so accepted events go straight to `onEvent` instead of piling up
  *   in handler memory until restart. An injected queue can be bounded with
@@ -80,6 +86,14 @@ export interface HorizonEventHandlerConfig {
   now?: () => number;
   /** Callback invoked with verified events for async processing */
   onEvent?: (payload: HorizonEventPayload) => void | Promise<void>;
+  /**
+   * Called when `onEvent` throws (synchronously) or returns a rejected
+   * promise. Used instead of the `console.error` fallback when provided;
+   * errors thrown by `onError` itself are swallowed so a failing observer
+   * never breaks the handler. The event has already been acknowledged with
+   * 202 at this point, so the relay will not redeliver it.
+   */
+  onError?: (err: unknown, payload: HorizonEventPayload) => void;
 }
 
 export interface HorizonEventRequest {
@@ -477,9 +491,26 @@ export function createHorizonEventHandler(
     if (queue) queue.enqueue(payload);
 
     if (config.onEvent) {
-      Promise.resolve(config.onEvent(payload)).catch((err) => {
+      // Report failures without letting them change the already-sent 202.
+      // A synchronous throw from onEvent must be caught here too, otherwise
+      // it would escape the handler and fail the request after the event was
+      // marked as seen.
+      const report = (err: unknown): void => {
+        if (config.onError) {
+          try {
+            config.onError(err, payload);
+          } catch {
+            // Swallowed: a failing observer must not break the handler.
+          }
+          return;
+        }
         console.error("[HorizonEventHandler] onEvent error:", err);
-      });
+      };
+      try {
+        Promise.resolve(config.onEvent(payload)).catch(report);
+      } catch (err) {
+        report(err);
+      }
     }
 
     res.status(202).json({ status: "accepted", id: payload.id, type: payload.type });

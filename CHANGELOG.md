@@ -9,6 +9,27 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-20 — fix/onevent-error-reporting-53 (issue #53: report onEvent failures via onError and document at-most-once delivery semantics)
+
+#### Changes
+- **`src/horizonEventHandler.ts`** — `HorizonEventHandlerConfig` gained `onError?: (err, payload) => void`. When `onEvent` throws synchronously or returns a rejected promise, the handler now reports through `onError` when present (errors thrown by `onError` itself are swallowed) and through the previous `console.error` fallback otherwise. A synchronous throw from `onEvent` is caught inside the handler, so it can no longer escape after the event was already marked as seen. The 202 acknowledgement and the timing of the idempotency mark are unchanged. The module header documents the semantics.
+- **`README.md`** — new "Delivery semantics" paragraph in the Horizon Event Handler section: events are acknowledged before processing, delivery to `onEvent` is at most once, failures surface through `onError` / `console.error`, and applications needing stronger guarantees must persist inside `onEvent` or drain an injected queue with their own retry logic.
+- **`SECURITY.md`** — the `horizonEventHandler` section states the at-most-once delivery semantics and the `onError` reporting path.
+- **`tests/horizonEventHandler.test.ts`** — new `onEvent failure reporting and delivery semantics (issue #53)` block: synchronous throw, async rejection, `onError` itself throwing (swallowed), the `console.error` fallback when no `onError` is configured, and the duplicate answer for a redelivery after a failed `onEvent`.
+- **`docs/claims-audit.md`** — rows 87–88 record the delivery-semantics and failure-reporting claims as `test-backed`.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #53
+
 ### 2026-12-27 — docs/transaction-batcher-sequence-numbers (issue #47: document sequence-number handling for concurrent submission)
 
 #### Changes
