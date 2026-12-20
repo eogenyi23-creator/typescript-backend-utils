@@ -9,6 +9,37 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-20 — fix/rate-limiter-config-validation (issue #36: validate limiter config and tier at creation instead of failing inside Lua)
+
+#### Changes
+- **`src/rpcRateLimiter.ts`** — a new `validateResolvedConfig()` helper is
+  called at the end of `createRpcRateLimiter()` after the config is merged.
+  It throws a `TypeError` naming the offending field when: `maxTokens` is not a
+  finite number or is `< 1`; `refillRate` is not a finite number or is `<= 0`
+  (a zero refill rate divides by zero in the Lua script and returns an infinite
+  `retryAfter`); `windowSeconds` is not a finite number or is `<= 0`; or
+  `endpoint` is not a non-empty string. String values, `NaN`, `Infinity`, and
+  negatives are all rejected. A partial config override on a built-in tier
+  merges before validation, so only the final resolved values are checked.
+- **`tests/rpcRateLimiter.test.ts`** — a new `creation-time config validation
+  (issue #36)` describe block with 16 tests covering every invalid value
+  category, the error-message field-naming requirement, the partial-override
+  happy path, and the fully valid custom config happy path.
+- **`docs/claims-audit.md`** — rows 83–85 added for the new validation
+  behaviour.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #36
+
 ### 2026-12-20 — fix/rate-limiter-retry-after-header (issue #38: send the standard Retry-After header on 429 responses)
 
 #### Changes

@@ -744,4 +744,120 @@ describe("createRpcRateLimiter", () => {
       expect(() => validateTierName("tier*")).toThrow(TypeError);
     });
   });
+
+  // ─── config validation (issue #36) ────────────────────────────────────────
+  describe("creation-time config validation (issue #36)", () => {
+    const fullConfig = { maxTokens: 10, refillRate: 1, windowSeconds: 60 };
+
+    it("throws TypeError for an empty endpoint string", () => {
+      expect(() =>
+        createRpcRateLimiter("", "public", redis as never)
+      ).toThrow(TypeError);
+      expect(() =>
+        createRpcRateLimiter("", "custom", redis as never, fullConfig)
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for maxTokens: 0 (zero-capacity bucket blocks every request)", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: 0, refillRate: 1, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for maxTokens < 0", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: -5, refillRate: 1, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for maxTokens: NaN", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: NaN, refillRate: 1, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for maxTokens: Infinity", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: Infinity, refillRate: 1, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for maxTokens supplied as a string (untyped callers)", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: "10" as never, refillRate: 1, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for refillRate: 0 (divides by zero in Lua)", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: 10, refillRate: 0, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for refillRate < 0", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: 10, refillRate: -1, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for refillRate: NaN", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: 10, refillRate: NaN, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for refillRate: Infinity", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: 10, refillRate: Infinity, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for windowSeconds: 0", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: 10, refillRate: 1, windowSeconds: 0 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for windowSeconds < 0", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: 10, refillRate: 1, windowSeconds: -60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for windowSeconds: NaN", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: 10, refillRate: 1, windowSeconds: NaN })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for a typo'd built-in tier name used as a custom tier without full config", () => {
+      // "Public" (capital P) is not a built-in tier, so it needs a full config
+      expect(() =>
+        createRpcRateLimiter("ep", "Public", redis as never)
+      ).toThrow(TypeError);
+    });
+
+    it("the TypeError message names the offending field", () => {
+      let err: unknown;
+      try {
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: 10, refillRate: 0, windowSeconds: 60 });
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(TypeError);
+      expect((err as TypeError).message).toMatch(/refillRate/);
+    });
+
+    it("a valid partial config override on a built-in tier still passes (only maxTokens overridden)", () => {
+      expect(() =>
+        createRpcRateLimiter("soroban-rpc", "public", redis as never, { maxTokens: 120 })
+      ).not.toThrow();
+    });
+
+    it("a fully valid custom config does not throw", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "enterprise", redis as never, { maxTokens: 1000, refillRate: 10, windowSeconds: 60 })
+      ).not.toThrow();
+    });
+  });
 });

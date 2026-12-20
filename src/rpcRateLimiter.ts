@@ -395,6 +395,46 @@ async function runTokenBucket(
 }
 
 /**
+ * Validates the fully merged limiter configuration at creation time.
+ *
+ * Every field must be present and usable before any request is served: an
+ * invalid value would otherwise surface inside the Lua script at request time
+ * (`tonumber("undefined")` → nil arithmetic, or `refillRate: 0` dividing by
+ * zero and yielding an `inf` retry-after). Throws a `TypeError` naming the
+ * offending field and the bad value.
+ */
+function validateResolvedConfig(endpoint: string, config: RpcRateLimiterConfig): void {
+  if (typeof endpoint !== "string" || endpoint.length === 0) {
+    throw new TypeError(
+      `RpcRateLimiter: endpoint must be a non-empty string, got ${JSON.stringify(endpoint)}`
+    );
+  }
+  for (const field of ["maxTokens", "refillRate", "windowSeconds"] as const) {
+    const value = config[field];
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new TypeError(
+        `RpcRateLimiter: ${field} must be a finite number, got ${JSON.stringify(value)}`
+      );
+    }
+  }
+  if (config.maxTokens < 1) {
+    throw new TypeError(
+      `RpcRateLimiter: maxTokens must be >= 1 (a zero-capacity bucket blocks every request), got ${JSON.stringify(config.maxTokens)}`
+    );
+  }
+  if (config.refillRate <= 0) {
+    throw new TypeError(
+      `RpcRateLimiter: refillRate must be > 0 (a zero refill rate divides by zero in the Lua script and returns an infinite retry-after), got ${JSON.stringify(config.refillRate)}`
+    );
+  }
+  if (config.windowSeconds <= 0) {
+    throw new TypeError(
+      `RpcRateLimiter: windowSeconds must be > 0, got ${JSON.stringify(config.windowSeconds)}`
+    );
+  }
+}
+
+/**
  * Creates an RPC rate limiter for the given tier and endpoint name.
  *
  * @param endpoint  - Logical name for the endpoint (e.g. 'soroban-rpc', 'horizon')
@@ -419,12 +459,16 @@ export function createRpcRateLimiter(
   if (!builtIn && (!config || config.maxTokens === undefined || config.refillRate === undefined || config.windowSeconds === undefined)) {
     throw new TypeError(
       `RpcRateLimiter: tier "${tier}" is not a built-in tier ('public' or 'authenticated'). ` +
-      `Supply a full config override with maxTokens, refillRate, and windowSeconds.`
+      `Supply a full config override with maxTokens, refillRate, and windowSeconds. ` +
+      `If you meant a built-in tier, check the tier name for typos.`
     );
   }
 
   const baseConfig: RpcRateLimiterConfig = builtIn ?? (config as RpcRateLimiterConfig);
   const resolvedConfig: RpcRateLimiterConfig = { ...baseConfig, ...config };
+  // Fail loudly at creation time rather than inside the Lua script at request
+  // time (undefined/NaN fields, zero refill rates, empty endpoints).
+  validateResolvedConfig(endpoint, resolvedConfig);
   const trustProxy = options.trustProxy ?? false;
   const trustedProxyHops = options.trustedProxyHops;
   if (
