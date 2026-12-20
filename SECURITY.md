@@ -87,8 +87,12 @@ resolvable source address.
 ### `horizonEventHandler`
 
 - Uses `crypto.timingSafeEqual` for HMAC-SHA256 signature verification against the
-  `x-stellar-signature` header (also accepts `x-signature-sha256`). Never compare
-  signatures with `===`.
+  `x-stellar-signature` header (also accepts `x-signature-sha256`). The signature is
+  accepted only when it is exactly 64 hexadecimal characters, case-insensitive, with an
+  optional `sha256=` prefix; both sides are decoded from hex before the constant-time
+  comparison. Never compare signatures with `===`. A header that passes a character-count
+  check but is not hex (for example 64 multi-byte characters) is rejected with 401 — it
+  cannot reach `timingSafeEqual` with mismatched byte lengths and crash the request.
 - Replay protection: payloads older than `maxAgeSeconds` (default 300 s) or more than
   60 s in the future are rejected with 400. Adjust `maxAgeSeconds` based on your clock
   skew tolerance.
@@ -123,5 +127,4 @@ resolvable source address.
 
 - Transaction signing should happen before passing tasks to the batcher. Do not pass
   unencrypted private keys through task closures.
-- Implement appropriate sequence number management to avoid `txBadSeq` errors under
-  concurrent submission.
+- Transactions from one source account must carry consecutive sequence numbers. Concurrent submission from the same account will mostly fail with `txBadSeq`. Use `maxConcurrency: 1` to serialise tasks for a single account, or use separate funded channel accounts — one per concurrency slot — so each account's sequence advances independently. See [`docs/sequence-numbers.md`](docs/sequence-numbers.md) for a full explanation.

@@ -23,6 +23,10 @@
  *   the retry delay — jitter included — never exceeds 30 s
  * - AbortSignal support for cancellation
  * - Per-task status tracking (pending / fulfilled / rejected)
+ * - Scheduling modes: `"batch"` (default) drains each `batchSize` group
+ *   before starting the next; `"pool"` keeps up to `maxConcurrency` tasks
+ *   running at all times, starting the next task as soon as any slot frees
+ *   (`batchSize` is ignored)
  * - `shouldRetry(error, attempt)` callback to classify thrown errors
  * - `evaluate(result)` callback to classify resolved values
  * - `classifySendTransactionResponse` helper for Soroban sendTransaction responses
@@ -52,6 +56,16 @@ export interface TransactionBatcherConfig<T = unknown> {
    * never exceeds 30,000 ms.
    */
   jitterMode?: "additive" | "full";
+  /**
+   * Scheduling mode (default: `"batch"`).
+   * - `"batch"` — processes tasks in groups of `batchSize`, waiting for all in
+   *   a group to settle before starting the next. `maxConcurrency` limits
+   *   parallel tasks within each group.
+   * - `"pool"` — keeps up to `maxConcurrency` tasks running at all times,
+   *   starting the next task as soon as any slot frees. `batchSize` is ignored.
+   *   Use this when task durations are uneven and you cannot afford idle slots.
+   */
+  mode?: "batch" | "pool";
   /**
    * Called after a task throws an error. Return `true` to retry (default),
    * `false` to reject immediately without consuming further attempts.
@@ -112,8 +126,9 @@ export type TransactionTask<T> = () => Promise<T>;
  * - `maxRetries`:       integer ≥ 0
  * - `backoffMultiplier`: finite number ≥ 1
  * - `maxJitter`:        finite number ≥ 0
+ * - `mode`:             "batch" or "pool" (validated after the numeric rules)
  */
-function validateConfig(config: Required<Omit<TransactionBatcherConfig, "shouldRetry" | "evaluate" | "jitterMode">>): void {
+function validateConfig(config: Required<Omit<TransactionBatcherConfig, "shouldRetry" | "evaluate" | "jitterMode" | "mode">>): void {
   function requireFiniteGte(field: string, value: number, min: number): void {
     if (!Number.isFinite(value) || value < min) {
       throw new TypeError(
@@ -207,6 +222,7 @@ export class TransactionBatcher<T> {
     shouldRetry: (error: Error, attempt: number) => boolean;
     evaluate: (result: T) => "success" | "retry" | "fail";
     jitterMode: "additive" | "full";
+    mode: "batch" | "pool";
   };
   private liveRecords: Map<string, TransactionRecord<T>> = new Map();
   /** Instance-level counter to generate unique task IDs without global state */
@@ -218,12 +234,18 @@ export class TransactionBatcher<T> {
       backoffMultiplier: 2,
       maxJitter: 200,
       jitterMode: "additive",
+      mode: "batch",
       shouldRetry: () => true,
       evaluate: () => "success",
       ...config,
     };
-    const { shouldRetry: _sr, evaluate: _ev, jitterMode: _jm, ...validatable } = this.config;
+    const { shouldRetry: _sr, evaluate: _ev, jitterMode: _jm, mode: _mode, ...validatable } = this.config;
     validateConfig(validatable);
+    if (this.config.mode !== "batch" && this.config.mode !== "pool") {
+      throw new TypeError(
+        `TransactionBatcherConfig.mode must be "batch" or "pool", got ${String(this.config.mode)}`
+      );
+    }
   }
 
   private nextId(): string {
@@ -248,19 +270,23 @@ export class TransactionBatcher<T> {
 
     const taskPairs = tasks.map((task, i) => ({ task, id: ids[i] }));
 
-    for (let batchStart = 0; batchStart < taskPairs.length; batchStart += this.config.batchSize) {
-      if (signal?.aborted) {
-        for (let j = batchStart; j < taskPairs.length; j++) {
-          const rec = this.liveRecords.get(taskPairs[j].id);
-          if (rec?.status === "pending") {
-            rec.status = "rejected";
-            rec.error = new DOMException("Aborted", "AbortError") as Error;
+    if (this.config.mode === "pool") {
+      await this._executePool(taskPairs, signal);
+    } else {
+      for (let batchStart = 0; batchStart < taskPairs.length; batchStart += this.config.batchSize) {
+        if (signal?.aborted) {
+          for (let j = batchStart; j < taskPairs.length; j++) {
+            const rec = this.liveRecords.get(taskPairs[j].id);
+            if (rec?.status === "pending") {
+              rec.status = "rejected";
+              rec.error = new DOMException("Aborted", "AbortError") as Error;
+            }
           }
+          break;
         }
-        break;
+        const batch = taskPairs.slice(batchStart, batchStart + this.config.batchSize);
+        await this._executeBatch(batch, signal);
       }
-      const batch = taskPairs.slice(batchStart, batchStart + this.config.batchSize);
-      await this._executeBatch(batch, signal);
     }
 
     const results = ids.map((id) => {
@@ -309,6 +335,32 @@ export class TransactionBatcher<T> {
     }
 
     return { fulfilled, rejected };
+  }
+
+  private async _executePool(
+    taskPairs: { task: TransactionTask<T>; id: string }[],
+    signal?: AbortSignal
+  ): Promise<void> {
+    const executing = new Set<Promise<void>>();
+
+    for (const { task, id } of taskPairs) {
+      if (signal?.aborted) {
+        const rec = this.liveRecords.get(id);
+        if (rec?.status === "pending") {
+          rec.status = "rejected";
+          rec.error = new DOMException("Aborted", "AbortError") as Error;
+        }
+        continue;
+      }
+
+      const p = this._executeTask(task, id, signal).finally(() => executing.delete(p));
+      executing.add(p);
+      if (executing.size >= this.config.maxConcurrency) {
+        await Promise.race(executing);
+      }
+    }
+
+    await Promise.allSettled(executing);
   }
 
   private async _executeBatch(

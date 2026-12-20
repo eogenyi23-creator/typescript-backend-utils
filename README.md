@@ -325,6 +325,29 @@ transaction — it resolves with a `status` field (`PENDING`, `TRY_AGAIN_LATER`,
 → `fail`. Retry delays follow exponential backoff with jitter, and the delay —
 jitter included — is capped at 30 s:
 
+**Scheduling modes (`mode` config option).** The default `"batch"` mode
+dispatches `batchSize` tasks and waits for the whole group to settle before
+starting the next group, with `maxConcurrency` capping parallelism inside each
+group. Because a group cannot advance until its slowest member finishes, free
+slots sit idle whenever one task retries with a long backoff. `"pool"` mode
+ignores `batchSize` and keeps up to `maxConcurrency` tasks running at all
+times, starting the next task the moment any slot frees. Result order, abort
+handling, status tracking, retry/backoff, and the end-of-run memory flush are
+identical in both modes.
+
+Timing illustration — 20 tasks, `maxConcurrency: 5`, one task taking 30 s and
+the other nineteen 1 s each (virtual time, retry-free, approximations):
+
+| | `"batch"` with `batchSize: 10` | `"pool"` |
+|---|---|---|
+| When the 6th task starts | after the whole first group settles (t ≈ 30 s) | as soon as a slot frees (t ≈ 1 s) |
+| Slots idling while the slow task runs | 4 of 5, for ≈ 29 s | none beyond the slow task itself |
+| Approximate total wall clock | ≈ 32 s (30 s first group + ≈ 2 s second group) | ≈ 30 s (bounded by the slow task) |
+
+Choose `"batch"` when you want grouped dispatch as before; choose `"pool"`
+when task durations or retry backoffs are uneven and idle slots cost more than
+the simpler grouped loop.
+
 <!-- example: transaction-batcher -->
 ```typescript
 import { TransactionBatcher, classifySendTransactionResponse } from 'soroban-ts-sdk';
@@ -343,6 +366,12 @@ const batcher = new TransactionBatcher<rpc.Api.SendTransactionResponse>({
   shouldRetry: (error, _attempt) => error.message.includes("txInsufficientFee"),
 });
 
+// Tasks that share one source account must not run concurrently: their
+// sequence numbers collide and the network rejects the extras with txBAD_SEQ.
+// Serialise such tasks with maxConcurrency: 1, or spread them across funded
+// channel accounts — see docs/sequence-numbers.md and
+// examples/transaction-batcher-channel-accounts.ts.
+
 // Each task is a zero-argument async function that submits one transaction.
 const tasks: Array<() => Promise<rpc.Api.SendTransactionResponse>> = [];
 
@@ -356,10 +385,16 @@ rejected.forEach((r) => {
 });
 ```
 
+Sequence numbers: transactions from one source account must carry consecutive sequence numbers, so running tasks for the same account concurrently will mostly fail with `txBadSeq`. See [`docs/sequence-numbers.md`](docs/sequence-numbers.md) for the two practical strategies and [`examples/transaction-batcher-channel-accounts.ts`](examples/transaction-batcher-channel-accounts.ts) for a channel-accounts example.
+
 ### Horizon Event Handler
 
 Verify and deduplicate HMAC-signed HTTP callbacks that deliver Horizon event data.
-The handler checks the `x-stellar-signature` header (HMAC-SHA256), rejects payloads
+The handler checks the `x-stellar-signature` header (HMAC-SHA256): the signature must be
+exactly 64 hexadecimal characters, case-insensitive, with an optional `sha256=` prefix,
+and is compared as decoded bytes with `crypto.timingSafeEqual`, so an uppercase encoding
+of the correct digest verifies while any non-hex header — including one whose characters
+are multi-byte — answers 401 instead of throwing. The handler rejects payloads
 older than `maxAgeSeconds` (default 300 s), and deduplicates by event ID.
 Horizon itself does not send webhooks; this handler is for use with a relay service
 (that you operate or choose). Pass the optional `now` config option to inject a clock:
@@ -446,6 +481,7 @@ typescript-backend-utils/
 │   ├── contract-cache.ts
 │   ├── rpc-rate-limiter.ts
 │   ├── transaction-batcher.ts
+│   ├── transaction-batcher-channel-accounts.ts  # Channel-account spread for concurrent submission
 │   ├── horizon-event-handler.ts
 │   ├── horizon-event-receiver.ts  # Complete Node http receiver example
 │   ├── wasm-pipeline.ts
@@ -474,6 +510,7 @@ typescript-backend-utils/
 │   └── contract/               # kv-test Soroban contract fixture (Rust source and cargo test snapshots)
 ├── docs/
 │   ├── claims-audit.md         # Factual claims mapped to code and tests
+│   ├── sequence-numbers.md     # Why concurrent submission from one account fails, and the two fixes
 │   ├── testnet.md              # Harness prerequisites and usage
 │   └── testnet-run.md          # Recorded output of the last full harness run
 ├── .github/workflows/

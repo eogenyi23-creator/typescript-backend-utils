@@ -89,6 +89,50 @@ describe("verifyHorizonSignature", () => {
     expect(verifyHorizonSignature(TEST_SECRET, body, sig)).toBe(true);
   });
 
+  it("accepts uppercase hex encoding of the correct signature", () => {
+    const body = Buffer.from("stellar_event");
+    const sig = computeHorizonSignature(TEST_SECRET, body).toUpperCase();
+    expect(verifyHorizonSignature(TEST_SECRET, body, sig)).toBe(true);
+  });
+
+  it("accepts sha256= prefix combined with uppercase hex", () => {
+    const body = Buffer.from("stellar_event");
+    const sig = "sha256=" + computeHorizonSignature(TEST_SECRET, body).toUpperCase();
+    expect(verifyHorizonSignature(TEST_SECRET, body, sig)).toBe(true);
+  });
+
+  it("returns false for a 63-character signature (one hex char short)", () => {
+    const body = Buffer.from("stellar_event");
+    const sig = computeHorizonSignature(TEST_SECRET, body).slice(0, 63);
+    expect(sig).toHaveLength(63);
+    expect(verifyHorizonSignature(TEST_SECRET, body, sig)).toBe(false);
+  });
+
+  it("returns false for a 65-character signature (one hex char long)", () => {
+    const body = Buffer.from("stellar_event");
+    const sig = computeHorizonSignature(TEST_SECRET, body) + "0";
+    expect(sig).toHaveLength(65);
+    expect(verifyHorizonSignature(TEST_SECRET, body, sig)).toBe(false);
+  });
+
+  it("returns false — never throws — for a 64-character non-ASCII signature", () => {
+    const body = Buffer.from("stellar_event");
+    // 64 characters, but each is two UTF-8 bytes: a naive string-length check
+    // passes while Buffer.from(..., "utf8") lengths mismatch and
+    // timingSafeEqual would throw RangeError.
+    const sig = "é".repeat(64);
+    expect(sig).toHaveLength(64);
+    let result: boolean | undefined;
+    expect(() => { result = verifyHorizonSignature(TEST_SECRET, body, sig); }).not.toThrow();
+    expect(result).toBe(false);
+  });
+
+  it("returns false for a 64-character non-hex ASCII signature", () => {
+    const body = Buffer.from("stellar_event");
+    const sig = "z".repeat(64);
+    expect(verifyHorizonSignature(TEST_SECRET, body, sig)).toBe(false);
+  });
+
   it("returns false for a tampered body", () => {
     const body = Buffer.from("original");
     const sig = computeHorizonSignature(TEST_SECRET, body);
@@ -215,6 +259,124 @@ describe("createHorizonEventHandler", () => {
       const req = makeRequest(payload);
       req.rawBody = Buffer.from('{"tampered":true}');
       const result = await handler(req, new MockResponse());
+      expect(result.reason).toBe("invalid_signature");
+    });
+
+    it("returns 401 — not an unhandled rejection — for a 64-character non-ASCII signature", async () => {
+      const handler = createHorizonEventHandler({ secret: TEST_SECRET }, idempotency, queue);
+      const payload = makePayload();
+      // Same length as a hex digest, but multi-byte characters: the handler
+      // must answer 401 instead of throwing RangeError from timingSafeEqual.
+      const req = makeRequest(payload, TEST_SECRET, {
+        headers: { "x-stellar-signature": "é".repeat(64) },
+      });
+      const res = new MockResponse();
+      const result = await handler(req, res);
+      expect(res.statusCode).toBe(401);
+      expect(result.accepted).toBe(false);
+      expect(result.reason).toBe("invalid_signature");
+      expect(queue.length).toBe(0);
+    });
+
+    it("returns 401 for an empty-string signature header", async () => {
+      const handler = createHorizonEventHandler({ secret: TEST_SECRET }, idempotency, queue);
+      const payload = makePayload();
+      const req = makeRequest(payload, TEST_SECRET, {
+        headers: { "x-stellar-signature": "" },
+      });
+      const res = new MockResponse();
+      const result = await handler(req, res);
+      expect(res.statusCode).toBe(401);
+      expect(result.reason).toBe("invalid_signature");
+    });
+
+    it("returns 401 for a 63-character hex signature", async () => {
+      const handler = createHorizonEventHandler({ secret: TEST_SECRET }, idempotency, queue);
+      const payload = makePayload();
+      const rawBody = Buffer.from(JSON.stringify(payload), "utf8");
+      const truncated = computeHorizonSignature(TEST_SECRET, rawBody).slice(0, 63);
+      const req: HorizonEventRequest = {
+        rawBody,
+        headers: { "x-stellar-signature": truncated },
+      };
+      const res = new MockResponse();
+      const result = await handler(req, res);
+      expect(res.statusCode).toBe(401);
+      expect(result.reason).toBe("invalid_signature");
+    });
+
+    it("returns 401 for a 65-character hex signature", async () => {
+      const handler = createHorizonEventHandler({ secret: TEST_SECRET }, idempotency, queue);
+      const payload = makePayload();
+      const rawBody = Buffer.from(JSON.stringify(payload), "utf8");
+      const tooLong = computeHorizonSignature(TEST_SECRET, rawBody) + "0";
+      const req: HorizonEventRequest = {
+        rawBody,
+        headers: { "x-stellar-signature": tooLong },
+      };
+      const res = new MockResponse();
+      const result = await handler(req, res);
+      expect(res.statusCode).toBe(401);
+      expect(result.reason).toBe("invalid_signature");
+    });
+
+    it("accepts an uppercase hex encoding of the correct signature", async () => {
+      const handler = createHorizonEventHandler({ secret: TEST_SECRET }, idempotency, queue);
+      const payload = makePayload();
+      const rawBody = Buffer.from(JSON.stringify(payload), "utf8");
+      const req: HorizonEventRequest = {
+        rawBody,
+        headers: {
+          "x-stellar-signature": computeHorizonSignature(TEST_SECRET, rawBody).toUpperCase(),
+        },
+      };
+      const res = new MockResponse();
+      const result = await handler(req, res);
+      expect(res.statusCode).toBe(202);
+      expect(result.accepted).toBe(true);
+    });
+
+    it("accepts a sha256= prefixed signature at the handler level", async () => {
+      const handler = createHorizonEventHandler({ secret: TEST_SECRET }, idempotency, queue);
+      const payload = makePayload();
+      const rawBody = Buffer.from(JSON.stringify(payload), "utf8");
+      const req: HorizonEventRequest = {
+        rawBody,
+        headers: {
+          "x-stellar-signature": "sha256=" + computeHorizonSignature(TEST_SECRET, rawBody),
+        },
+      };
+      const res = new MockResponse();
+      const result = await handler(req, res);
+      expect(res.statusCode).toBe(202);
+      expect(result.accepted).toBe(true);
+    });
+
+    it("accepts the signature header given as an array", async () => {
+      const handler = createHorizonEventHandler({ secret: TEST_SECRET }, idempotency, queue);
+      const payload = makePayload();
+      const rawBody = Buffer.from(JSON.stringify(payload), "utf8");
+      const req: HorizonEventRequest = {
+        rawBody,
+        headers: {
+          "x-stellar-signature": [computeHorizonSignature(TEST_SECRET, rawBody)],
+        },
+      };
+      const res = new MockResponse();
+      const result = await handler(req, res);
+      expect(res.statusCode).toBe(202);
+      expect(result.accepted).toBe(true);
+    });
+
+    it("returns 401 when the signature header array carries a non-ASCII value", async () => {
+      const handler = createHorizonEventHandler({ secret: TEST_SECRET }, idempotency, queue);
+      const payload = makePayload();
+      const req = makeRequest(payload, TEST_SECRET, {
+        headers: { "x-stellar-signature": ["é".repeat(64)] },
+      });
+      const res = new MockResponse();
+      const result = await handler(req, res);
+      expect(res.statusCode).toBe(401);
       expect(result.reason).toBe("invalid_signature");
     });
   });

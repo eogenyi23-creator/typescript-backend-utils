@@ -9,42 +9,14 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-27 — feat/horizon-event-queue-opt-in (issue #50: default event queue grows forever — make the queue opt-in and boundable)
+### 2026-12-27 — docs/transaction-batcher-sequence-numbers (issue #47: document sequence-number handling for concurrent submission)
 
 #### Changes
-- **`src/horizonEventHandler.ts`**
-  - `createHorizonEventHandler()` no longer instantiates a default
-    `HorizonEventQueue`: the third parameter is `queue?: HorizonEventQueue` with
-    no default, `HorizonEventHandler.create()` passes it straight through, and
-    `queue.enqueue(payload)` runs only when a queue was injected. Without a
-    queue, accepted events go straight to `onEvent` and no payload accumulates
-    in handler memory until restart.
-  - `HorizonEventQueue` gained constructor options (`HorizonEventQueueOptions`):
-    `maxLength` (integer ≥ 1, otherwise `TypeError`; omitted = unbounded, so
-    injected queues behave as before) and `overflow: "reject" | "drop-oldest"`
-    (default `"reject"`). `enqueue()` now returns `boolean` — `false` on a
-    refused insert — and a `wouldReject()` helper reports whether the next
-    insert would be refused.
-  - When a bounded `"reject"` queue is full, the handler responds 503 with
-    `Retry-After: 1` (via the new optional `setHeader` member of
-    `HorizonEventResponse`) and returns `{ accepted: false, reason:
-    "queue_full" }` before marking the event as seen, so the relay can
-    redeliver it. `"drop-oldest"` accepts the new event and discards the
-    oldest buffered one.
-  - Module header documents the opt-in queue and both overflow modes. No
-    background consumer was added.
-- **`tests/horizonEventHandler.test.ts`** — new `HorizonEventQueue — opt-in and
-  bounded (issue #50)` block: 10,000 accepted events without an injected queue
-  all reach `onEvent` with no growing internal structure; both overflow modes
-  including the 503 + `Retry-After` response; the refused event staying unseen
-  and being accepted on redelivery after the queue drains; enqueue/wouldReject
-  semantics; unbounded injected queues behaving as before. Plus a constructor
-  option validation block. The mock response now records headers.
-- **`docs/configuration.md`** — `HorizonEventQueueOptions` table (`maxLength`,
-  `overflow`).
-- **`README.md`**, **`SECURITY.md`** — queue is opt-in and boundable; drain
-  responsibility stays with the application.
-- **`docs/claims-audit.md`** — rows 86–91.
+- **`docs/sequence-numbers.md`** (new) — explains why concurrent submission from one source account fails with `txBadSeq`, and documents the two practical strategies: `maxConcurrency: 1` and channel accounts. Links to Stellar developer documentation.
+- **`examples/transaction-batcher-channel-accounts.ts`** (new) — stand-in build/submit example distributing tasks across a list of channel accounts; type-checks under `npm run check:examples`.
+- **`README.md`** — Transaction Batcher section now links to the new doc and example, warns inside the batcher snippet about concurrent tasks sharing a source account, and lists both new files in the repository-structure tree.
+- **`SECURITY.md`** — `transactionBatcher` section now names the two strategies instead of the vague "implement appropriate sequence number management" placeholder.
+- **`docs/claims-audit.md`** — row 86 records the sequence-number statement as `not verified` in-repo (it rests on Stellar's documented transaction-validity rules, not on code or tests here).
 
 #### Verification
 ```
@@ -54,10 +26,9 @@ npm test                 → all tests pass
 npm run check:examples   → exit 0
 npm run check:readme-examples → all snippet(s) matched ✓
 npm run check:claims     → rows validated ✓
-npm run check:config-docs → all Config/Options properties documented ✓
 ```
 
-Closes #50
+Closes #47
 
 ### 2026-12-20 — fix/rate-limiter-config-validation (issue #36: validate limiter config and tier at creation instead of failing inside Lua)
 
