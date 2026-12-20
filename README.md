@@ -233,6 +233,8 @@ void handleJobQueueMessage('user-abc');
 
 **Framework adapters** are available for Hono and Fastify. Both call `limiter.check()` internally and share buckets with the Express middleware.
 
+**How `maxTokens`, `refillRate`, and `windowSeconds` relate:** `maxTokens` is the burst capacity, `refillRate` is the steady-state throughput in tokens per second, and `windowSeconds` is the reporting window surfaced in the `X-RateLimit-Window` header. They are independent knobs: an empty bucket takes `maxTokens / refillRate` seconds to refill completely. The Redis bucket key is kept alive for `ceil(maxTokens / refillRate)` seconds of inactivity — never less than `windowSeconds` — so a client that drains its bucket comes back to a nearly empty bucket after key expiry instead of a fresh full one. In the example above (`maxTokens: 100`, `refillRate: 100 / 60`, `windowSeconds: 60`) a full refill takes exactly 60 s, matching the window; a config such as `maxTokens: 100, refillRate: 0.01, windowSeconds: 60` keeps the key for 10,000 s because that is how long the refill takes.
+
 **Custom tiers:** pass any non-empty, header/key-safe string as the tier name along with a full `RpcRateLimiterConfig` to get an isolated bucket for that tier:
 
 ```typescript

@@ -23,6 +23,9 @@
  * - Framework-agnostic middleware interface (Express)
  * - Adapters: Hono (src/adapters/hono.ts), Fastify (src/adapters/fastify.ts)
  * - `trustProxy` option to safely honour X-Forwarded-For from a trusted upstream
+ * - Bucket key TTL sized to the full refill time (ceil(maxTokens / refillRate),
+ *   never below windowSeconds) so a drained bucket is never reset to full early
+ *   by key expiry
  */
 
 import type { Redis } from "ioredis";
@@ -30,9 +33,18 @@ import type { Redis } from "ioredis";
 export interface RpcRateLimiterConfig {
   /** Maximum tokens (requests) allowed per window */
   maxTokens: number;
-  /** Window duration in seconds */
+  /**
+   * Window duration in seconds. Only informational for the token-bucket maths:
+   * it is reported in the `X-RateLimit-Window` header and acts as the lower
+   * bound for the Redis key TTL.
+   */
   windowSeconds: number;
-  /** Token refill rate: tokens added per second */
+  /**
+   * Token refill rate: tokens added per second. Together with `maxTokens` it
+   * determines how long an empty bucket takes to refill completely
+   * (`maxTokens / refillRate` seconds) and therefore how long the Redis key
+   * must survive: see `computeBucketTtlSeconds`.
+   */
   refillRate: number;
 }
 
@@ -100,7 +112,9 @@ export function validateTierName(tier: string): void {
  * ARGV[1] = maxTokens
  * ARGV[2] = refillRate  (tokens per second, float)
  * ARGV[3] = now         (current unix timestamp in ms)
- * ARGV[4] = windowSeconds (TTL for the key)
+ * ARGV[4] = ttlSeconds   (Redis key TTL in seconds: max(windowSeconds,
+ *                        ceil(maxTokens / refillRate)) — see
+ *                        computeBucketTtlSeconds)
  *
  * Returns: [allowed (0|1), remaining_tokens, retry_after_seconds]
  */
@@ -136,7 +150,7 @@ else
 end
 
 redis.call('HMSET', key, 'tokens', tokens, 'last_refill', now_ms)
-redis.call('EXPIRE', key, ttl_sec * 2)
+redis.call('EXPIRE', key, ttl_sec)
 
 return {allowed, math.floor(tokens), retry_after}
 `;
@@ -244,6 +258,24 @@ function resolveIdentifier(req: RpcRequest, trustProxy: boolean): string | null 
 }
 
 /**
+ * Computes the Redis key TTL for a bucket, in whole seconds.
+ *
+ * The TTL must cover the time an empty bucket needs to refill completely —
+ * `maxTokens / refillRate` seconds, rounded up — so that a client who drains
+ * the bucket never gets a fresh full bucket merely by waiting for key expiry.
+ * It is never shorter than `windowSeconds`, so the value reported in the
+ * `X-RateLimit-Window` header stays a valid lower bound for the key lifetime.
+ *
+ * `windowSeconds` and `refillRate` are configured independently: with
+ * `maxTokens: 100`, `refillRate: 0.01` (full refill takes 10,000 s) and
+ * `windowSeconds: 60`, the TTL is 10,000 s, not 60 s.
+ */
+export function computeBucketTtlSeconds(config: RpcRateLimiterConfig): number {
+  const timeToFullSeconds = Math.ceil(config.maxTokens / config.refillRate);
+  return Math.max(config.windowSeconds, timeToFullSeconds);
+}
+
+/**
  * Executes the token-bucket Lua script against Redis and returns a RateLimitResult.
  * This is the shared internal core used by both middleware() and check().
  *
@@ -255,6 +287,7 @@ async function runTokenBucket(
   config: RpcRateLimiterConfig
 ): Promise<RateLimitResult> {
   const nowMs = Date.now();
+  const ttlSeconds = computeBucketTtlSeconds(config);
   const result = (await redis.eval(
     TOKEN_BUCKET_LUA,
     1,
@@ -262,7 +295,7 @@ async function runTokenBucket(
     String(config.maxTokens),
     String(config.refillRate),
     String(nowMs),
-    String(config.windowSeconds)
+    String(ttlSeconds)
   )) as [number, number, number];
 
   const [allowed, remaining, retryAfter] = result;

@@ -30,6 +30,7 @@ export {
   RpcRateLimiter,
   createRpcRateLimiter,
   validateTierName,
+  computeBucketTtlSeconds,
   type RpcRateLimiterConfig,
   type RpcRateLimiterOptions,
   type RateLimitResult,

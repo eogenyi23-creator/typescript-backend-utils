@@ -9,6 +9,52 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-20 — fix/rate-limiter-bucket-ttl (issue #37: size the Redis bucket key TTL to the full refill time)
+
+#### Changes
+- **`src/rpcRateLimiter.ts`** — new exported helper `computeBucketTtlSeconds()`
+  returns `max(windowSeconds, ceil(maxTokens / refillRate))`. `runTokenBucket()`
+  passes that value to the Lua script as `ARGV[4]`, and the script now applies
+  it directly (`redis.call('EXPIRE', key, ttl_sec)`) instead of doubling
+  `windowSeconds`. Previously the TTL was always `2 × windowSeconds`, so a
+  client who drained a slow-refilling bucket (e.g. `maxTokens: 100`,
+  `refillRate: 0.01`, `windowSeconds: 60`) received a brand-new full bucket
+  120 s later instead of the ~1.2 tokens the refill rate allows. The
+  `RpcRateLimiterConfig` field doc comments now explain how `windowSeconds`,
+  `refillRate`, and `maxTokens` relate, and the module header lists the TTL
+  rule.
+- **`src/index.ts`** — `computeBucketTtlSeconds` added to the rate-limiter
+  re-exports.
+- **`tests/rpcRateLimiter.test.ts`** — new `bucket key TTL` describe with a
+  capturing fake `redis.eval`: the TTL argument is asserted for a slow-refill
+  config (`10000`, explicitly greater than the old `120`), a fast-refill config
+  (`60`), and the default public and authenticated tiers (`60`), plus direct
+  `computeBucketTtlSeconds()` cases including a fractional refill time rounding
+  up.
+- **`tests/integration/redis.test.ts`** — new real-Redis test (still gated on
+  `REDIS_URL`) drains a `maxTokens: 100, refillRate: 0.01, windowSeconds: 60`
+  bucket and asserts `redis.ttl()` on the live key is at least the 10,000 s
+  time-to-full (and at most that value plus 5 s).
+- **`README.md`** — the RPC Rate Limiter section gains a paragraph explaining
+  how `maxTokens`, `refillRate`, and `windowSeconds` relate and how the bucket
+  key TTL is sized, referencing the existing example config.
+- **`docs/configuration.md`** — `windowSeconds` and `refillRate` rows updated:
+  the TTL rule is `max(windowSeconds, ceil(maxTokens / refillRate))`, replacing
+  the stale "`windowSeconds * 2`" description.
+- **`docs/claims-audit.md`** — row 80 added.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #37
+
 ### 2026-12-24 — fix/contract-cache-public-entry-type (issue #74: export CacheEntry<T> and remove StoredEntry from public signatures)
 
 #### Changes
