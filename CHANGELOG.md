@@ -9,24 +9,22 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-22 — fix/ledger-tracker-monotonic (issue #65: LedgerSequenceTracker can move backwards)
+### 2026-12-22 — fix/contract-cache-redis-timeout-leak (issue #63: clear timeout timer after every Redis call)
 
 #### Changes
-- **`src/contractCache.ts`** — `LedgerSequenceTracker.current()` and `seed()` are now
-  monotonically non-decreasing. Both paths apply `seq >= this.cachedSequence` before
-  updating the stored value; a lower value is silently ignored and, critically, does not
-  refresh `lastFetchedAt` (so the existing poll-interval logic is unaffected). Previously
-  a slow RPC response arriving after a faster one, or `set()` calling `seed(fetchedAtLedger)`
-  with a stale ledger from an older cached entry, could lower the known sequence and make
-  an already-expired entry appear live again via `_checkLiveness()`.
-- **`tests/contractCache.test.ts`** — three new tests in `LedgerSequenceTracker`:
-  - Two overlapping fetches resolving out of order leave the higher value.
-  - `seed(100)` after `seed(200)` keeps 200 and does not refresh `lastFetchedAt`.
-  - `seed` with an equal value is accepted and does advance `lastFetchedAt`.
-  One new test in `ContractCache — basic get/set`:
-  - Writing a stale entry (`fetchedAtLedger=800`) after the tracker has advanced to 1100
-    leaves the tracker at 1100 and the originally-stored entry is still returned as archived.
-- **`docs/claims-audit.md`** — rows 75–77 added.
+- **`src/contractCache.ts`** — `_redisWithTimeout()` now keeps the timer handle and
+  calls `clearTimeout` in both the resolve and reject paths, so the pending
+  timer is always cancelled once the Redis call completes. Previously the method
+  used `Promise.race` with a bare `setTimeout` that was never cleared when Redis
+  answered first, leaving one live timer per Redis call for up to `redisTimeoutMs`
+  (200 ms default). Under load this produced many concurrent pending timers, and
+  short scripts stayed alive longer than necessary.
+- **`tests/contractCache.test.ts`** — new `ContractCache — Redis timeout timer cleanup`
+  describe block with three tests using `jest.useFakeTimers()`:
+  `jest.getTimerCount() === 0` after a successful Redis get, after a Redis error,
+  and after a timeout fires (`jest.advanceTimersByTime` triggers the 200 ms
+  timer, then the cache resolves via graceful degradation with zero pending
+  timers remaining).
 
 #### Verification
 ```
@@ -38,7 +36,7 @@ npm run check:readme-examples → all snippet(s) matched ✓
 npm run check:claims     → rows validated ✓
 ```
 
-Closes #65
+Closes #63
 
 ---
 

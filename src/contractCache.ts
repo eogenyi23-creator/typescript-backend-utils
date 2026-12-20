@@ -942,11 +942,15 @@ export class ContractCache {
   }
 
   private _redisWithTimeout<T>(fn: () => Promise<T>): Promise<T> {
-    return Promise.race([
-      fn(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("Redis timeout")), this.redisTimeoutMs)
-      ),
-    ]);
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("Redis timeout")),
+        this.redisTimeoutMs
+      );
+      fn().then(
+        (value) => { clearTimeout(timer); resolve(value); },
+        (err: unknown)  => { clearTimeout(timer); reject(err); }
+      );
+    });
   }
 }
