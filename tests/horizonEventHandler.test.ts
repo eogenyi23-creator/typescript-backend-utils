@@ -887,3 +887,119 @@ describe("HorizonEventQueue — constructor option validation (issue #50)", () =
     expect(() => new HorizonEventQueue()).not.toThrow();
   });
 });
+
+// ---------------------------------------------------------------------------
+// onEvent failure reporting and delivery semantics (issue #53)
+// ---------------------------------------------------------------------------
+
+describe("onEvent failure reporting and delivery semantics (issue #53)", () => {
+  function flush(): Promise<void> {
+    // Let queued microtasks (the .catch handler attached by the handler) run.
+    return new Promise<void>((resolve) => setImmediate(resolve));
+  }
+
+  it("a synchronous throw from onEvent still answers 202 and reaches onError", async () => {
+    const seen: Array<{ err: unknown; payload: HorizonEventPayload }> = [];
+    const payload = makePayload({ id: "onerror-sync-1" });
+    const handler = createHorizonEventHandler(
+      {
+        secret: TEST_SECRET,
+        onEvent: () => { throw new Error("sync boom"); },
+        onError: (err, p) => { seen.push({ err, payload: p }); },
+      },
+      new HorizonIdempotencyStore()
+    );
+    const res = new MockResponse();
+    const result = await handler(makeRequest(payload), res);
+    expect(res.statusCode).toBe(202);
+    expect(result.accepted).toBe(true);
+    expect(seen).toHaveLength(1);
+    expect((seen[0].err as Error).message).toBe("sync boom");
+    expect(seen[0].payload.id).toBe("onerror-sync-1");
+  });
+
+  it("an async rejection from onEvent still answers 202 and reaches onError", async () => {
+    const seen: Array<{ err: unknown; payload: HorizonEventPayload }> = [];
+    const payload = makePayload({ id: "onerror-async-1" });
+    const handler = createHorizonEventHandler(
+      {
+        secret: TEST_SECRET,
+        onEvent: async () => { throw new Error("async boom"); },
+        onError: (err, p) => { seen.push({ err, payload: p }); },
+      },
+      new HorizonIdempotencyStore()
+    );
+    const res = new MockResponse();
+    const result = await handler(makeRequest(payload), res);
+    expect(res.statusCode).toBe(202);
+    expect(result.accepted).toBe(true);
+    await flush();
+    expect(seen).toHaveLength(1);
+    expect((seen[0].err as Error).message).toBe("async boom");
+    expect(seen[0].payload.id).toBe("onerror-async-1");
+  });
+
+  it("an onError that itself throws is swallowed and breaks nothing", async () => {
+    const payload = makePayload({ id: "onerror-throws-1" });
+    const handler = createHorizonEventHandler(
+      {
+        secret: TEST_SECRET,
+        onEvent: () => { throw new Error("onEvent boom"); },
+        onError: () => { throw new Error("observer boom"); },
+      },
+      new HorizonIdempotencyStore()
+    );
+    const res = new MockResponse();
+    const result = await handler(makeRequest(payload), res);
+    expect(res.statusCode).toBe(202);
+    expect(result.accepted).toBe(true);
+    // Give any accidental unhandled rejection a chance to surface.
+    await flush();
+  });
+
+  it("falls back to console.error when no onError is configured", async () => {
+    const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const payload = makePayload({ id: "onerror-fallback-1" });
+      const handler = createHorizonEventHandler(
+        {
+          secret: TEST_SECRET,
+          onEvent: async () => { throw new Error("unreported boom"); },
+        },
+        new HorizonIdempotencyStore()
+      );
+      const res = new MockResponse();
+      const result = await handler(makeRequest(payload), res);
+      expect(res.statusCode).toBe(202);
+      expect(result.accepted).toBe(true);
+      await flush();
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(String(errorSpy.mock.calls[0][0])).toContain("[HorizonEventHandler] onEvent error:");
+      expect((errorSpy.mock.calls[0][1] as Error).message).toBe("unreported boom");
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("the event is already marked seen when onEvent fails, so a redelivery is a duplicate", async () => {
+    // At-most-once delivery: the failure cannot trigger relay redelivery, and
+    // even a manual redelivery of the same event ID is answered as a duplicate.
+    const store = new HorizonIdempotencyStore();
+    const payload = makePayload({ id: "at-most-once-1" });
+    const handler = createHorizonEventHandler(
+      {
+        secret: TEST_SECRET,
+        onEvent: () => { throw new Error("boom before processing"); },
+        onError: () => { /* recorded */ },
+      },
+      store
+    );
+    const res1 = new MockResponse();
+    await handler(makeRequest(payload), res1);
+    expect(res1.statusCode).toBe(202);
+    const res2 = new MockResponse();
+    const second = await handler(makeRequest(payload), res2);
+    expect(res2.statusCode).toBe(202);
+    expect(second.reason).toBe("duplicate");
+  });
+});

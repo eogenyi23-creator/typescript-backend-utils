@@ -116,6 +116,13 @@ resolvable source address.
   that mode only when losing the oldest event is acceptable. Draining an injected
   queue (`dequeue()`) is the application's responsibility; this library starts no
   background consumer.
+- Delivery semantics are at most once. The event is marked as seen and answered
+  with 202 Accepted before `onEvent` runs, and `onEvent` is never awaited, so a
+  failure inside `onEvent` is invisible to the relay — it sees success and never
+  redelivers. Failures are reported to `console.error` unless an `onError`
+  callback is configured (errors thrown by `onError` itself are swallowed).
+  Applications that must not lose an event should persist it inside `onEvent` or
+  buffer accepted events in an injected queue with their own retry-on-drain logic.
 
 ### `wasmPipeline`
 
