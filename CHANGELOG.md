@@ -9,6 +9,36 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-23 — fix/redis-cluster-claim-67 (issue #67: correct the Redis Cluster claim and pin one-key Lua usage with a test)
+
+#### Changes
+- **`SECURITY.md`** — rewrote the `rpcRateLimiter` Cluster sentence: the Lua
+  script touches exactly one key per call, so each bucket lives on one node
+  with no hash-tag or cross-slot coordination needed. Cluster behaviour is
+  untested; only single-instance Redis is covered by CI.
+- **`docs/claims-audit.md`** — row 46 changed from `code-only` to
+  `test-backed`: the claim now states the script passes exactly one key and
+  names the two new tests that pin that behaviour. The old "not Cluster" and
+  "hash to same slot" wording is replaced with the accurate description.
+- **`tests/rpcRateLimiter.test.ts`** — new `Lua script key count` describe
+  block with two tests: one asserts `numKeys === 1` and that the captured key
+  matches the expected bucket key format; the second asserts the same for the
+  `authenticated` tier. Both fail if a second key is ever passed to the script.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #67
+
+---
+
 ### 2026-12-22 — fix/contract-cache-redis-timeout-leak (issue #63: clear timeout timer after every Redis call)
 
 #### Changes
