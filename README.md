@@ -416,23 +416,26 @@ the event unseen so the relay can redeliver it, while `"drop-oldest"` discards
 the oldest buffered event. Consuming the queue (via `dequeue()`) stays your
 responsibility.
 
-**Delivery semantics:** the handler answers 202 Accepted and marks the event ID
-as seen before `onEvent` runs, and it never awaits `onEvent`. A failure inside
-`onEvent` therefore cannot change the response, and the relay — which sees
-success — will not redeliver: delivery to `onEvent` is at most once. Failures are
-reported to `console.error` unless you pass `onError?: (err, payload) => void`,
-which receives the error and the event payload; errors thrown by `onError`
-itself are swallowed. Applications that cannot afford to lose an event must
-persist it inside `onEvent` (the idempotency store already stops a redelivered
-duplicate from being processed twice) or buffer accepted events in an injected
-`HorizonEventQueue` and drain that queue with their own retry logic.
+The default in-memory idempotency store (`HorizonIdempotencyStore`) automatically
+purges entries older than `ttlSeconds` (default 300 s, matching the replay window)
+so it no longer grows without bound under default use. Pass `maxEntries` to also
+cap the total number of entries — the oldest is evicted when the store is full.
+Both options are set via the `HorizonIdempotencyStoreOptions` constructor argument.
 
 <!-- example: horizon-event-handler -->
 ```typescript
 import { HorizonEventHandler, expressHorizonHandler } from 'soroban-ts-sdk';
 
+const secret = process.env['HORIZON_WEBHOOK_SECRET'];
+if (!secret) {
+  throw new Error(
+    'HORIZON_WEBHOOK_SECRET is not set. ' +
+    'Generate a random secret of at least 32 bytes and set it as an environment variable.'
+  );
+}
+
 const handler = HorizonEventHandler.create({
-  secret: process.env['HORIZON_WEBHOOK_SECRET'] ?? 'dev-secret',
+  secret,
   onEvent: async (event) => {
     if (event.type === 'payment') {
       console.log('processing payment:', event.id);

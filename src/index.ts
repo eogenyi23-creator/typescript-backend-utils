@@ -86,6 +86,7 @@ export {
   verifyHorizonSignature,
   validateHorizonPayload,
   type IdempotencyStore,
+  type HorizonIdempotencyStoreOptions,
   type HorizonEventPayload,
   type HorizonEventHandlerConfig,
   type HorizonEventRequest,

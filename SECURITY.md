@@ -86,6 +86,7 @@ resolvable source address.
 
 ### `horizonEventHandler`
 
+- **Secret validation:** `createHorizonEventHandler()` throws a `TypeError` when `secret` is empty or whitespace-only. Use a cryptographically random secret of at least 32 bytes (e.g. `openssl rand -hex 32`). Never fall back to a hardcoded or guessable default — set `HORIZON_WEBHOOK_SECRET` from a secrets manager or environment variable before starting the process.
 - Uses `crypto.timingSafeEqual` for HMAC-SHA256 signature verification against the
   `x-stellar-signature` header (also accepts `x-signature-sha256`). The signature is
   accepted only when it is exactly 64 hexadecimal characters, case-insensitive, with an
@@ -101,6 +102,10 @@ resolvable source address.
   set the shared secret in the `x-stellar-signature` header.
 - The in-memory idempotency store (`HorizonIdempotencyStore`) does not survive process
   restarts. Use `RedisIdempotencyStore` for durability across instances or restarts.
+  By default, entries are purged lazily after `ttlSeconds` (default 300 s, matching the
+  replay window), so the store no longer grows without bound under default use. Pass
+  `maxEntries` in `HorizonIdempotencyStoreOptions` to also cap the entry count —
+  the oldest entry is evicted first when the store is full.
 - Event buffering is opt-in and bounded. The handler no longer creates an internal
   queue: without an injected `HorizonEventQueue`, accepted events go straight to
   `onEvent` and nothing accumulates in handler memory until restart. When you inject a

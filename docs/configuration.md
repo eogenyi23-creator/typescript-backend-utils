@@ -30,6 +30,17 @@ These are constructor options for `RedisIdempotencyStore`, not part of `HorizonE
 | `ttlSeconds` | `number` | `300` (constructor: `options.ttlSeconds ?? 300`) | TTL for idempotency keys in Redis in seconds. | Matches the default `maxAgeSeconds` of the event handler; too short allows duplicate events after key expiry, too long wastes Redis memory. |
 | `keyPrefix` | `string` | `"horizon:idempotency:"` (constructor: `options.keyPrefix ?? "horizon:idempotency:"`) | Prefix for Redis keys. | Isolates idempotency keys from other namespaces in a shared Redis instance. |
 
+### HorizonIdempotencyStore options (`HorizonIdempotencyStoreOptions`)
+
+Constructor options for `HorizonIdempotencyStore`. These are not part of `HorizonEventHandlerConfig`.
+
+Source: [`src/horizonEventHandler.ts`](../src/horizonEventHandler.ts)
+
+| Option | Type | Default | Meaning | Failure prevented / trade-off |
+|---|---|---|---|---|
+| `ttlSeconds` | `number` | `300` (constructor: `options.ttlSeconds ?? 300`) | TTL in seconds for each in-memory entry. Expired entries are purged lazily on `mark()` (at most once per second). Matching the default `maxAgeSeconds` means the store stops growing under default use. | Too short causes the store to forget events before the replay window closes, allowing duplicates to pass through; too long wastes memory in long-running processes. |
+| `maxEntries` | `number` | `undefined` (no size cap beyond TTL purge) | Maximum number of entries the store will hold. When the store is full, the oldest entry is evicted before the new one is inserted. | Caps worst-case memory use in high-volume deployments; too small risks evicting active entries if more unique events arrive within `ttlSeconds` than `maxEntries` allows. |
+
 ---
 
 ## HorizonEventHandler (`HorizonEventHandlerConfig`)
