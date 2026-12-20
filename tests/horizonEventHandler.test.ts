@@ -17,6 +17,7 @@ import {
   HorizonEventPayload,
   HorizonEventRequest,
   HorizonEventResponse,
+  IdempotencyStore,
 } from "../src/horizonEventHandler.js";
 
 // ---------------------------------------------------------------------------

@@ -112,10 +112,23 @@ export interface HorizonEventResult {
 /**
  * Interface for event idempotency stores. Implement this to plug in your own
  * backend (e.g. PostgreSQL, DynamoDB).
+ *
+ * Optionally implement `hasAndMark` for an atomic check-and-set in a single
+ * operation. When present, the handler uses it in preference to the separate
+ * `has()` + `mark()` sequence, eliminating the TOCTOU race between the two
+ * calls. `hasAndMark` returns `true` when the event was already seen (a
+ * duplicate), or `false` when the event was freshly marked.
  */
 export interface IdempotencyStore {
   has(eventId: string): boolean | Promise<boolean>;
   mark(eventId: string, ts: number): void | Promise<void>;
+  /**
+   * Optional atomic check-and-set. When provided, the handler calls this
+   * instead of `has()` then `mark()`.
+   * Returns `true` if the event was already seen (duplicate), `false` if it
+   * was just marked for the first time.
+   */
+  hasAndMark?(eventId: string, ts: number): boolean | Promise<boolean>;
 }
 
 // ---------------------------------------------------------------------------
@@ -446,7 +459,7 @@ export function validateHorizonPayload(
  */
 export function createHorizonEventHandler(
   config: HorizonEventHandlerConfig,
-  idempotency: HorizonIdempotencyStore | RedisIdempotencyStore = new HorizonIdempotencyStore(),
+  idempotency: IdempotencyStore = new HorizonIdempotencyStore(),
   queue?: HorizonEventQueue
 ): (req: HorizonEventRequest, res: HorizonEventResponse) => Promise<HorizonEventResult> {
   if (typeof config.secret !== "string" || config.secret.trim() === "") {
@@ -512,19 +525,20 @@ export function createHorizonEventHandler(
     }
 
     // 6. Idempotency check
-    // RedisIdempotencyStore exposes hasAndMark() for atomic check-and-set
-    if (idempotency instanceof RedisIdempotencyStore) {
+    // Prefer hasAndMark() when the store provides it (atomic check-and-set,
+    // no TOCTOU race). Fall back to the separate has() + mark() sequence.
+    if (typeof idempotency.hasAndMark === "function") {
       const isDuplicate = await idempotency.hasAndMark(payload.id, nowSec);
       if (isDuplicate) {
         res.status(202).json({ status: "accepted", duplicate: true, id: payload.id });
         return { accepted: true, reason: "duplicate", payload };
       }
     } else {
-      if (idempotency.has(payload.id)) {
+      if (await idempotency.has(payload.id)) {
         res.status(202).json({ status: "accepted", duplicate: true, id: payload.id });
         return { accepted: true, reason: "duplicate", payload };
       }
-      idempotency.mark(payload.id, nowSec);
+      await idempotency.mark(payload.id, nowSec);
     }
 
     // 7. Enqueue (only when a queue was injected) and respond 202
@@ -563,7 +577,7 @@ export class HorizonEventHandler {
 
   static create(
     config: HorizonEventHandlerConfig,
-    idempotency?: HorizonIdempotencyStore | RedisIdempotencyStore,
+    idempotency?: IdempotencyStore,
     queue?: HorizonEventQueue
   ): HorizonEventHandler {
     return new HorizonEventHandler(createHorizonEventHandler(config, idempotency, queue));
