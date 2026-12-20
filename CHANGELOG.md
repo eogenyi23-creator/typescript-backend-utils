@@ -9,6 +9,49 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-23 — docs/configuration-reference-68 (issue #68: configuration reference per module + check:config-docs)
+
+#### Changes
+- **`docs/configuration.md`** (new) — one Markdown table per module: every
+  property of every exported `*Config` / `*Options` interface with its type,
+  default (taken from the code, with file citation), one-sentence meaning, and
+  the failure it prevents or its trade-off. Covers `ContractCacheConfig`,
+  `HorizonEventHandlerConfig`, `RedisIdempotencyStore` constructor options,
+  `RpcRateLimiterConfig`, `RpcRateLimiterOptions`, `TransactionBatcherConfig`,
+  `WasmPipelineConfig`, `HonoRateLimiterOptions`, and
+  `FastifyRateLimiterOptions`. Constructor-option surfaces
+  (`RedisIdempotencyStore`'s `ttlSeconds`/`keyPrefix`) are included;
+  `testnet/` and `tests/` surfaces are excluded.
+- **`scripts/check-config-docs.mjs`** (new) — exits 1 when any property of an
+  exported `*Config` / `*Options` interface in `src/` is missing from
+  `docs/configuration.md`. Excludes result/output types and framework shims by
+  name. Skips `testnet/` and `tests/` paths.
+- **`package.json`** — `check:config-docs` script added (`node
+  scripts/check-config-docs.mjs`).
+- **`.github/workflows/ci.yml`** — `Check configuration reference` step added
+  to the `build-and-test` job, running `npm run check:config-docs`.
+- **`CONTRIBUTING.md`** — `### Verify configuration reference` section added
+  with usage and purpose; `npm run check:config-docs` added to the PR check
+  sequence.
+- **`README.md`** — sentence added after the module table linking to
+  `docs/configuration.md` for every option with its type, default, and
+  trade-off.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → 355 tests (343 passed, 12 skipped), 0 failed
+npm run check:examples   → exit 0
+npm run check:readme-examples → all 7 snippet(s) matched ✓
+npm run check:claims     → 77 rows validated ✓
+npm run check:config-docs → all Config/Options properties documented ✓
+```
+
+Closes #68
+
+---
+
 ### 2026-12-22 — fix/contract-cache-redis-timeout-leak (issue #63: clear timeout timer after every Redis call)
 
 #### Changes

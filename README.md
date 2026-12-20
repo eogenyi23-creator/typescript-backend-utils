@@ -36,6 +36,8 @@ Building on Stellar means wiring together RPC calls, Soroban contract reads, Hor
 | [`horizonEventHandler`](https://github.com/eogenyi23-creator/typescript-backend-utils/blob/main/src/horizonEventHandler.ts) | HMAC-verified handler for relay-delivered Horizon event callbacks |
 | [`wasmPipeline`](https://github.com/eogenyi23-creator/typescript-backend-utils/blob/main/src/wasmPipeline.ts) | Streaming WASM validation and hash pipeline for Soroban contract uploads |
 
+Every configuration option for all modules — with its type, default value, and trade-off — is listed in **[`docs/configuration.md`](docs/configuration.md)**.
+
 ## Verified against Stellar testnet
 
 On 2026-11-27 the full testnet harness (`npm run testnet` with Redis on

@@ -58,6 +58,9 @@ jobs:
       - name: Check claims audit
         run: npm run check:claims
 
+      - name: Check configuration reference
+        run: npm run check:config-docs
+
       - name: Run unit tests
         run: npm test -- --testPathIgnorePatterns="tests/integration"
 
