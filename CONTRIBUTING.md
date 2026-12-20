@@ -86,6 +86,16 @@ npm run check:claims
 Checks that every `test-backed` row in `docs/claims-audit.md` names a test file and
 test title that actually exist in `tests/`.
 
+### Verify configuration reference
+
+```bash
+npm run check:config-docs
+```
+
+Checks that every property of every exported `*Config` / `*Options` interface in
+`src/` is documented in `docs/configuration.md`. Run this after adding a new option
+to any interface — the script fails if the docs do not cover it.
+
 ### Verify package exports and type resolution
 
 ```bash
@@ -124,6 +134,7 @@ deliberate: this package is ESM-only. `node16 from CJS` consumers will need a dy
    npm run check:examples
    npm run check:readme-examples
    npm run check:claims
+   npm run check:config-docs
    npm run check:publint
    npm run check:attw
    ```

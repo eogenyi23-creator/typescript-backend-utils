@@ -25,6 +25,7 @@
     "check:examples": "tsc --project tsconfig.examples.json",
     "check:readme-examples": "node scripts/check-readme-examples.mjs",
     "check:claims": "node scripts/check-claims.mjs",
+    "check:config-docs": "node scripts/check-config-docs.mjs",
     "check:publint": "publint",
     "check:attw": "attw --pack . --ignore-rules cjs-resolves-to-esm",
     "prepublishOnly": "npm run build",
