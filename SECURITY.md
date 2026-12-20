@@ -101,6 +101,16 @@ resolvable source address.
   set the shared secret in the `x-stellar-signature` header.
 - The in-memory idempotency store (`HorizonIdempotencyStore`) does not survive process
   restarts. Use `RedisIdempotencyStore` for durability across instances or restarts.
+- Event buffering is opt-in and bounded. The handler no longer creates an internal
+  queue: without an injected `HorizonEventQueue`, accepted events go straight to
+  `onEvent` and nothing accumulates in handler memory until restart. When you inject a
+  queue, set `maxLength` so a stalled consumer cannot grow it without bound; with
+  `overflow: "reject"` a full queue makes the handler answer 503 with
+  `Retry-After: 1` without marking the event as seen (the relay can redeliver it),
+  while `overflow: "drop-oldest"` silently discards the oldest buffered event — pick
+  that mode only when losing the oldest event is acceptable. Draining an injected
+  queue (`dequeue()`) is the application's responsibility; this library starts no
+  background consumer.
 
 ### `wasmPipeline`
 

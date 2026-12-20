@@ -28,6 +28,12 @@
  * - In-memory idempotency store for single-instance deployments
  * - Redis-backed idempotency store using `SET NX EX` for multi-instance use
  * - Returns 202 Accepted immediately; fires `onEvent` callback asynchronously
+ * - Opt-in event queue (`HorizonEventQueue`): no queue is created unless one is
+ *   passed, so accepted events go straight to `onEvent` instead of piling up
+ *   in handler memory until restart. An injected queue can be bounded with
+ *   `maxLength` plus `overflow: "reject"` (handler answers 503 with
+ *   `Retry-After: 1` and leaves the event unseen for redelivery) or
+ *   `overflow: "drop-oldest"` (oldest buffered event is discarded)
  * - Typed Stellar event payload (`payment`, `account_credited`, `contract_event`, etc.)
  */
 
@@ -86,6 +92,11 @@ export interface HorizonEventResponse {
   status(code: number): HorizonEventResponse;
   json(body: unknown): void;
   end(body?: string): void;
+  /**
+   * Optional header setter. Used to send `Retry-After: 1` on 503 queue-full
+   * responses; implementors without header support simply omit it.
+   */
+  setHeader?(name: string, value: string | number): void;
 }
 
 export interface HorizonEventResult {
@@ -212,13 +223,85 @@ export class RedisIdempotencyStore implements IdempotencyStore {
 // Event Queue
 // ---------------------------------------------------------------------------
 
+/** Constructor options for `HorizonEventQueue`. */
+export interface HorizonEventQueueOptions {
+  /**
+   * Maximum number of buffered events. Omit it for an unbounded queue
+   * (the previous behaviour for injected queues).
+   */
+  maxLength?: number;
+  /**
+   * What happens when the queue is full (default: `"reject"`).
+   * - `"reject"` — the handler answers 503 with `Retry-After: 1` and does not
+   *   mark the event as seen, so the relay can redeliver it.
+   * - `"drop-oldest"` — the oldest buffered event is dropped to make room.
+   */
+  overflow?: "reject" | "drop-oldest";
+}
+
+/**
+ * Optional bounded buffer for accepted events.
+ *
+ * The handler never creates a queue on its own: pass an instance explicitly to
+ * `createHorizonEventHandler()` / `HorizonEventHandler.create()` to buffer
+ * events. Without one, verified events go straight to `onEvent` and nothing
+ * accumulates in handler memory. With one, `maxLength` bounds the buffer and
+ * `overflow` picks between rejecting new deliveries (503 + `Retry-After: 1`,
+ * event left unseen for redelivery) and dropping the oldest buffered event.
+ */
 export class HorizonEventQueue {
   private queue: HorizonEventPayload[] = [];
+  private readonly maxLength: number | undefined;
+  private readonly overflow: "reject" | "drop-oldest";
 
-  enqueue(payload: HorizonEventPayload): void { this.queue.push(payload); }
+  constructor(options: HorizonEventQueueOptions = {}) {
+    const { maxLength, overflow = "reject" } = options;
+    if (maxLength !== undefined && (!Number.isInteger(maxLength) || maxLength < 1)) {
+      throw new TypeError(
+        `HorizonEventQueueOptions.maxLength must be an integer >= 1, got ${String(maxLength)}`
+      );
+    }
+    if (overflow !== "reject" && overflow !== "drop-oldest") {
+      throw new TypeError(
+        `HorizonEventQueueOptions.overflow must be "reject" or "drop-oldest", got ${String(overflow)}`
+      );
+    }
+    this.maxLength = maxLength;
+    this.overflow = overflow;
+  }
+
+  /**
+   * Buffers one event. Returns `false` when the queue is full and the overflow
+   * mode is `"reject"` (nothing is stored); returns `true` otherwise, including
+   * after dropping the oldest event in `"drop-oldest"` mode.
+   */
+  enqueue(payload: HorizonEventPayload): boolean {
+    if (this.maxLength !== undefined && this.queue.length >= this.maxLength) {
+      if (this.overflow === "reject") return false;
+      this.queue.shift();
+    }
+    this.queue.push(payload);
+    return true;
+  }
+
   dequeue(): HorizonEventPayload | undefined { return this.queue.shift(); }
+
   get length(): number { return this.queue.length; }
+
   peek(): readonly HorizonEventPayload[] { return this.queue; }
+
+  /**
+   * Whether the next enqueue would be refused: the queue is bounded, full, and
+   * configured to reject. Unbounded queues and `"drop-oldest"` queues never
+   * refuse.
+   */
+  wouldReject(): boolean {
+    return (
+      this.maxLength !== undefined &&
+      this.overflow === "reject" &&
+      this.queue.length >= this.maxLength
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -302,16 +385,22 @@ export function validateHorizonPayload(
  * 2. Validates payload schema
  * 3. Rejects events older than maxAgeSeconds (replay attack prevention)
  * 4. Enforces idempotency via event ID tracking (in-memory or Redis)
- * 5. Enqueues valid events and returns 202 Accepted immediately
+ * 5. Enforces idempotency via event ID tracking (in-memory or Redis)
+ * 6. Buffers the event in the injected queue (if any) and returns 202 Accepted
+ *    immediately — or answers 503 with `Retry-After: 1` when a bounded queue
+ *    configured with `overflow: "reject"` is full, without marking the event as
+ *    seen so the relay can redeliver it
  *
  * @param config      - Handler configuration
  * @param idempotency - Idempotency store (injected for testability; use RedisIdempotencyStore in production)
- * @param queue       - Processing queue (injected for testability)
+ * @param queue       - Optional processing queue. None is created by default: without
+ *                      this argument accepted events are handed to `onEvent` and nothing
+ *                      is buffered in handler memory.
  */
 export function createHorizonEventHandler(
   config: HorizonEventHandlerConfig,
   idempotency: HorizonIdempotencyStore | RedisIdempotencyStore = new HorizonIdempotencyStore(),
-  queue: HorizonEventQueue = new HorizonEventQueue()
+  queue?: HorizonEventQueue
 ): (req: HorizonEventRequest, res: HorizonEventResponse) => Promise<HorizonEventResult> {
   const maxAge = config.maxAgeSeconds ?? 300;
   // Every age computation and idempotency-store timestamp flows through this
@@ -360,7 +449,15 @@ export function createHorizonEventHandler(
       return { accepted: false, reason: "future_timestamp" };
     }
 
-    // 5. Idempotency check
+    // 5. Queue capacity — checked before the idempotency mark so a refused
+    //    event stays unseen and the relay can redeliver it once space frees up.
+    if (queue?.wouldReject()) {
+      res.setHeader?.("Retry-After", "1");
+      res.status(503).json({ error: "Service Unavailable", message: "Event queue is full" });
+      return { accepted: false, reason: "queue_full" };
+    }
+
+    // 6. Idempotency check
     // RedisIdempotencyStore exposes hasAndMark() for atomic check-and-set
     if (idempotency instanceof RedisIdempotencyStore) {
       const isDuplicate = await idempotency.hasAndMark(payload.id, nowSec);
@@ -376,8 +473,8 @@ export function createHorizonEventHandler(
       idempotency.mark(payload.id, nowSec);
     }
 
-    // 6. Enqueue and respond 202
-    queue.enqueue(payload);
+    // 7. Enqueue (only when a queue was injected) and respond 202
+    if (queue) queue.enqueue(payload);
 
     if (config.onEvent) {
       Promise.resolve(config.onEvent(payload)).catch((err) => {
