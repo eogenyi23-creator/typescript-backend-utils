@@ -122,16 +122,63 @@ export interface IdempotencyStore {
 // In-memory Idempotency Store
 // ---------------------------------------------------------------------------
 
+/** Constructor options for `HorizonIdempotencyStore`. */
+export interface HorizonIdempotencyStoreOptions {
+  /**
+   * TTL in seconds for each entry. When set, expired entries are purged lazily
+   * on every `mark()` call (at most once per second). Defaults to `300` to
+   * match the handler's default replay window, so the store no longer grows
+   * without bound under default use.
+   */
+  ttlSeconds?: number;
+  /**
+   * Maximum number of entries the store will hold. When the store is full and a
+   * new entry is marked, the oldest entry is evicted first. Omit for no size
+   * cap beyond the TTL-based purge.
+   */
+  maxEntries?: number;
+}
+
 /**
  * In-memory idempotency store. Suitable for single-instance deployments or
  * testing. In production with multiple instances or process restarts, use
  * `RedisIdempotencyStore` instead.
+ *
+ * @param options - Optional bounds: `ttlSeconds` (default 300) and `maxEntries`.
+ *   When `ttlSeconds` is set, expired entries are purged lazily on `mark()`
+ *   (at most once per second). When `maxEntries` is set, the oldest entry is
+ *   evicted when the store is full.
  */
 export class HorizonIdempotencyStore implements IdempotencyStore {
   private seen: Map<string, number> = new Map();
+  private readonly ttlSeconds: number;
+  private readonly maxEntries: number | undefined;
+  /** Wall-clock ms of the last lazy purge run; 0 means never. */
+  private lastPurgeMs = 0;
+
+  constructor(options: HorizonIdempotencyStoreOptions = {}) {
+    this.ttlSeconds = options.ttlSeconds ?? 300;
+    this.maxEntries = options.maxEntries;
+  }
 
   has(eventId: string): boolean { return this.seen.has(eventId); }
-  mark(eventId: string, ts: number): void { this.seen.set(eventId, ts); }
+
+  mark(eventId: string, ts: number): void {
+    // Lazy TTL purge: at most once per second to bound overhead.
+    const nowMs = Date.now();
+    if (nowMs - this.lastPurgeMs >= 1000) {
+      this.purgeExpired(this.ttlSeconds);
+      this.lastPurgeMs = nowMs;
+    }
+
+    // maxEntries eviction: drop the oldest (first-inserted) entry.
+    if (this.maxEntries !== undefined && this.seen.size >= this.maxEntries) {
+      const oldest = this.seen.keys().next().value;
+      if (oldest !== undefined) this.seen.delete(oldest);
+    }
+
+    this.seen.set(eventId, ts);
+  }
 
   /** Purges events older than maxAgeSeconds. Call periodically in production. */
   purgeExpired(maxAgeSeconds: number): void {

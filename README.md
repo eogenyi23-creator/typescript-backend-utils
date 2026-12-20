@@ -416,6 +416,12 @@ the event unseen so the relay can redeliver it, while `"drop-oldest"` discards
 the oldest buffered event. Consuming the queue (via `dequeue()`) stays your
 responsibility.
 
+The default in-memory idempotency store (`HorizonIdempotencyStore`) automatically
+purges entries older than `ttlSeconds` (default 300 s, matching the replay window)
+so it no longer grows without bound under default use. Pass `maxEntries` to also
+cap the total number of entries — the oldest is evicted when the store is full.
+Both options are set via the `HorizonIdempotencyStoreOptions` constructor argument.
+
 <!-- example: horizon-event-handler -->
 ```typescript
 import { HorizonEventHandler, expressHorizonHandler } from 'soroban-ts-sdk';
