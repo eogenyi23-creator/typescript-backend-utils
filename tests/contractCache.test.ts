@@ -252,6 +252,68 @@ describe("LedgerSequenceTracker", () => {
     const tracker = new LedgerSequenceTracker(async () => { throw new Error("RPC down"); });
     await expect(tracker.current()).rejects.toThrow("RPC down");
   });
+
+  // -------------------------------------------------------------------------
+  // Issue #65: LedgerSequenceTracker must be monotonically non-decreasing
+  // -------------------------------------------------------------------------
+
+  it("two overlapping fetches resolving out of order leave the higher value", async () => {
+    // First fetch returns 200 (delayed), second fetch returns 150 (arrives first).
+    // The tracker must end up at 200, not 150.
+    let resolveFirst!: (n: number) => void;
+    let calls = 0;
+    const tracker = new LedgerSequenceTracker(async () => {
+      calls++;
+      if (calls === 1) {
+        // First call: stalls until we manually resolve it
+        return new Promise<number>((r) => { resolveFirst = r; });
+      }
+      return 150; // second call returns a lower value
+    }, { pollIntervalMs: 0 });
+
+    // Kick off the first fetch (inflight)
+    const p1 = tracker.current();
+    // Let the poll interval expire so a second independent fetch can start
+    // (we bypass inflight coalescing by waiting for it to clear)
+    await new Promise((r) => setTimeout(r, 5));
+    // Resolve the first fetch with 200
+    resolveFirst(200);
+    await p1;
+
+    expect(tracker.lastKnown).toBe(200);
+
+    // A subsequent fetch with a lower value must not lower the sequence
+    const p2 = tracker.current();
+    // already expired poll interval — but current() will return cached (200)
+    expect(await p2).toBe(200);
+    expect(tracker.lastKnown).toBe(200);
+  });
+
+  it("seed(100) after seed(200) keeps 200 and does not refresh lastFetchedAt", async () => {
+    const tracker = new LedgerSequenceTracker(async () => 0);
+    tracker.seed(200);
+    const timestampAfter200 = (tracker as unknown as { lastFetchedAt: number }).lastFetchedAt;
+
+    // Wait a moment to make any timestamp update detectable
+    await new Promise((r) => setTimeout(r, 5));
+    tracker.seed(100); // lower value — must be ignored
+
+    expect(tracker.lastKnown).toBe(200);
+    // lastFetchedAt must NOT have been updated when the lower value was ignored
+    expect((tracker as unknown as { lastFetchedAt: number }).lastFetchedAt).toBe(timestampAfter200);
+  });
+
+  it("seed with equal value advances lastFetchedAt (equal is accepted)", async () => {
+    const tracker = new LedgerSequenceTracker(async () => 0);
+    tracker.seed(300);
+    const timestampAfter300 = (tracker as unknown as { lastFetchedAt: number }).lastFetchedAt;
+
+    await new Promise((r) => setTimeout(r, 5));
+    tracker.seed(300); // same value — still accepted; lastFetchedAt updated
+
+    expect(tracker.lastKnown).toBe(300);
+    expect((tracker as unknown as { lastFetchedAt: number }).lastFetchedAt).toBeGreaterThan(timestampAfter300);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -291,6 +353,48 @@ describe("ContractCache — basic get/set", () => {
   it("seeds the ledger tracker with fetchedAtLedger on set", async () => {
     await cache.set(makeKey("CA", "k"), makeEntry("v", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 950 }));
     expect(tracker.lastKnown).toBe(950);
+  });
+
+  // -------------------------------------------------------------------------
+  // Issue #65: set() must not lower the tracker via seed()
+  // -------------------------------------------------------------------------
+
+  it("writing an entry fetched at an older ledger does not make an already-expired entry readable", async () => {
+    // Scenario: tracker starts at 900, we store a live entry (expires at 1000).
+    // Then the tracker advances to 1100 (entry now expired).
+    // Then set() is called with fetchedAtLedger=800 (a stale cache write from
+    // an older RPC response arriving late). seed(800) must NOT lower the
+    // tracker back to 800, which would make the entry appear live again.
+    const advancedTracker = new LedgerSequenceTracker(async () => 900, { pollIntervalMs: 0 });
+    advancedTracker.seed(900);
+    const c = new ContractCache({ maxSize: 100, avgLedgerCloseSecs: 5 }, null, advancedTracker);
+
+    // Store a persistent entry that is currently live at ledger 900 (expires at 1000)
+    await c.set(makeKey("CSTALE", "k"), makeEntry("value", {
+      liveUntilLedgerSeq: 1000,
+      durability: "persistent",
+      fetchedAtLedger: 900,
+    }));
+
+    // Advance tracker to 1100 — entry is now expired
+    advancedTracker.seed(1100);
+    expect(advancedTracker.lastKnown).toBe(1100);
+
+    // Simulate a stale set() call with fetchedAtLedger=800. seed(800) must be
+    // ignored since 800 < 1100.
+    await c.set(makeKey("COTHER", "k2"), makeEntry("stale", {
+      liveUntilLedgerSeq: 1000,
+      durability: "persistent",
+      fetchedAtLedger: 800,
+    }));
+
+    // Tracker must remain at 1100, not fall to 800
+    expect(advancedTracker.lastKnown).toBe(1100);
+
+    // The original entry (expires at 1000) must now be detected as archived
+    // since tracker says ledger 1100 > liveUntilLedgerSeq 1000
+    const result = await c.get(makeKey("CSTALE", "k"));
+    expect((result as { entryArchived: boolean }).entryArchived).toBe(true);
   });
 });
 

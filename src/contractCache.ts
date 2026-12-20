@@ -225,9 +225,12 @@ export class LedgerSequenceTracker {
 
     this.inflight = this.fetchSequence()
       .then((seq) => {
-        this.cachedSequence = seq;
-        this.lastFetchedAt = Date.now();
-        return seq;
+        // Only advance — never move the tracked sequence backwards.
+        if (this.cachedSequence === null || seq >= this.cachedSequence) {
+          this.cachedSequence = seq;
+          this.lastFetchedAt = Date.now();
+        }
+        return this.cachedSequence!;
       })
       .finally(() => {
         this.inflight = null;
@@ -238,8 +241,11 @@ export class LedgerSequenceTracker {
 
   /** Force-sets the sequence (useful in tests / when you already have latestLedger from a response) */
   seed(sequence: number): void {
-    this.cachedSequence = sequence;
-    this.lastFetchedAt = Date.now();
+    // Only advance — a stale entry written later must not lower the known ledger.
+    if (this.cachedSequence === null || sequence >= this.cachedSequence) {
+      this.cachedSequence = sequence;
+      this.lastFetchedAt = Date.now();
+    }
   }
 
   /** Returns the last known sequence without a network call. Returns null if never fetched. */
