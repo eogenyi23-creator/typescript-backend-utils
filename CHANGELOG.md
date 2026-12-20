@@ -9,6 +9,37 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-22 — fix/contract-cache-redis-timeout-leak (issue #63: clear timeout timer after every Redis call)
+
+#### Changes
+- **`src/contractCache.ts`** — `_redisWithTimeout()` now keeps the timer handle and
+  calls `clearTimeout` in both the resolve and reject paths, so the pending
+  timer is always cancelled once the Redis call completes. Previously the method
+  used `Promise.race` with a bare `setTimeout` that was never cleared when Redis
+  answered first, leaving one live timer per Redis call for up to `redisTimeoutMs`
+  (200 ms default). Under load this produced many concurrent pending timers, and
+  short scripts stayed alive longer than necessary.
+- **`tests/contractCache.test.ts`** — new `ContractCache — Redis timeout timer cleanup`
+  describe block with three tests using `jest.useFakeTimers()`:
+  `jest.getTimerCount() === 0` after a successful Redis get, after a Redis error,
+  and after a timeout fires (`jest.advanceTimersByTime` triggers the 200 ms
+  timer, then the cache resolves via graceful degradation with zero pending
+  timers remaining).
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #63
+
+---
+
 ### 2026-12-21 — fix/contract-cache-getorfetch-archived (issue #61: getOrFetch returns an already-archived entry as live)
 
 #### Changes

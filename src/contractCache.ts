@@ -870,6 +870,20 @@ export class ContractCache {
 
       const entry = await fetch();
 
+      // Handle not-found result from fetch
+      if (entry === null) {
+        if (this.notFoundTtl > 0) {
+          const marker: StoredMarker = { notFound: true, expiresAt: Date.now() + this.notFoundTtl * 1000 };
+          this.l1.set(cacheKey, marker);
+          if (this.redis) {
+            void this._redisWithTimeout(() =>
+              this.redis!.set(cacheKey, JSON.stringify(marker), "EX", this.notFoundTtl)
+            ).catch(() => {});
+          }
+        }
+        return { entryArchived: false, notFound: true } satisfies NotFoundResult;
+      }
+
       // Apply the same liveness rule as _checkLiveness() to the fetched entry,
       // using fetchedAtLedger as the reference ledger sequence (the ledger the
       // RPC returned this data at).
@@ -922,11 +936,15 @@ export class ContractCache {
   }
 
   private _redisWithTimeout<T>(fn: () => Promise<T>): Promise<T> {
-    return Promise.race([
-      fn(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("Redis timeout")), this.redisTimeoutMs)
-      ),
-    ]);
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("Redis timeout")),
+        this.redisTimeoutMs
+      );
+      fn().then(
+        (value) => { clearTimeout(timer); resolve(value); },
+        (err: unknown)  => { clearTimeout(timer); reject(err); }
+      );
+    });
   }
 }

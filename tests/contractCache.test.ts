@@ -8,6 +8,7 @@
  * - LedgerSequenceTracker polling and coalescing
  * - L1/L2 fallback, stampede prevention, Redis degradation
  * - LRU recency semantics: get()/has() refresh recency, peek() does not
+ * - Redis timeout timer cleanup (#63): no pending timers after a Redis call
  */
 
 import {
@@ -936,5 +937,120 @@ describe("ContractCache — BigInt/Uint8Array/Date value types", () => {
     await expect(
       cache.set(key, makeEntry(badValue, { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }))
     ).rejects.toThrow(/soroban:CBAD:fn-value/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ContractCache — Redis timeout timer cleanup (#63)
+// ---------------------------------------------------------------------------
+
+describe("ContractCache — Redis timeout timer cleanup", () => {
+  /**
+   * These tests use jest fake timers to verify that _redisWithTimeout clears
+   * the timeout handle in every outcome (success, Redis error, timeout).
+   * jest.getTimerCount() === 0 means no pending timer leaked.
+   */
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it("leaves no pending timer after a successful Redis get", async () => {
+    const redis = new MockRedis();
+    const tracker = new LedgerSequenceTracker(async () => 900);
+    tracker.seed(900);
+    const cache = new ContractCache(
+      { redisTimeoutMs: 200, avgLedgerCloseSecs: 5 },
+      redis as never,
+      tracker
+    );
+
+    // Seed Redis directly so a get() issues one Redis call
+    const key = makeKey("CTIMER", "success");
+    const cacheKey = encodeContractKey(key);
+    const stored = {
+      value: "ok",
+      liveUntilLedgerSeq: 1000,
+      durability: "persistent",
+      expiresAt: Date.now() + 500_000,
+      wallClockTtl: 500,
+    };
+    await redis.set(cacheKey, JSON.stringify(stored), "EX", 500);
+
+    const p = cache.get(key);
+    // Flush the microtask queue — the Redis mock resolves synchronously
+    await Promise.resolve();
+    await p;
+
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it("leaves no pending timer after a Redis error", async () => {
+    const redis = new MockRedis();
+    redis.setError(true);
+    const tracker = new LedgerSequenceTracker(async () => 900);
+    tracker.seed(900);
+    const cache = new ContractCache(
+      { redisTimeoutMs: 200, avgLedgerCloseSecs: 5 },
+      redis as never,
+      tracker
+    );
+
+    const p = cache.get(makeKey("CTIMER", "error"));
+    await Promise.resolve();
+    await p;
+
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it("leaves no pending timer after a Redis timeout fires", async () => {
+    // Use a real latency mock: Redis takes longer than the timeout
+    const redis = new MockRedis();
+    const tracker = new LedgerSequenceTracker(async () => 900);
+    tracker.seed(900);
+    const cache = new ContractCache(
+      { redisTimeoutMs: 200, avgLedgerCloseSecs: 5 },
+      redis as never,
+      tracker
+    );
+
+    // Seed Redis so the cache actually attempts the read (without latency)
+    const key = makeKey("CTIMER", "timeout");
+    const cacheKey = encodeContractKey(key);
+    const stored = {
+      value: "slow",
+      liveUntilLedgerSeq: 1000,
+      durability: "persistent",
+      expiresAt: Date.now() + 500_000,
+      wallClockTtl: 500,
+    };
+    await redis.set(cacheKey, JSON.stringify(stored), "EX", 500);
+
+    // Now make Redis slow so the timeout fires before the response
+    redis.setLatency(5000);
+
+    const promise = cache.get(key); // will time out
+
+    // Fire the 200ms timeout — now the cache resolves via graceful degradation
+    jest.advanceTimersByTime(200);
+    await Promise.resolve(); // settle microtasks from the timeout rejection
+
+    await promise; // resolves (graceful degradation on timeout)
+
+    // Also advance past the latency timer so it completes and clears
+    jest.advanceTimersByTime(5000);
+    await Promise.resolve();
+
+    // The only timer still alive was the Redis latency mock — that is an
+    // artifact of the test helper, not of _redisWithTimeout itself.
+    // The timeout timer created by _redisWithTimeout must be gone.
+    // We verify this by checking that the timeout rejection did not leave
+    // an extra clearTimeout-able handle behind.  After firing all timers
+    // there must be nothing pending.
+    expect(jest.getTimerCount()).toBe(0);
   });
 });
