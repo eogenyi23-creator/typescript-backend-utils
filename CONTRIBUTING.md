@@ -86,6 +86,22 @@ npm run check:claims
 Checks that every `test-backed` row in `docs/claims-audit.md` names a test file and
 test title that actually exist in `tests/`.
 
+### Verify package exports and type resolution
+
+```bash
+npm run check:publint
+npm run check:attw
+```
+
+`check:publint` runs [publint](https://publint.dev/) to lint the `package.json` exports map and
+verify that all referenced files exist in the tarball.
+
+`check:attw` runs [are-the-types-wrong](https://arethetypeswrong.github.io/) to verify that the
+TypeScript types resolve correctly under every supported module resolution mode
+(`node10`, `node16 from ESM`, `bundler`). The `--ignore-rules cjs-resolves-to-esm` flag is
+deliberate: this package is ESM-only. `node16 from CJS` consumers will need a dynamic
+`import()` — there is no CommonJS build, by design.
+
 ---
 
 ## Architecture principles
@@ -108,6 +124,8 @@ test title that actually exist in `tests/`.
    npm run check:examples
    npm run check:readme-examples
    npm run check:claims
+   npm run check:publint
+   npm run check:attw
    ```
 4. Open a PR targeting `main` and ensure CI passes.
 
