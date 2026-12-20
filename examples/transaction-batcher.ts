@@ -14,6 +14,12 @@ const batcher = new TransactionBatcher<rpc.Api.SendTransactionResponse>({
   shouldRetry: (error, _attempt) => error.message.includes("txInsufficientFee"),
 });
 
+// Tasks that share one source account must not run concurrently: their
+// sequence numbers collide and the network rejects the extras with txBAD_SEQ.
+// Serialise such tasks with maxConcurrency: 1, or spread them across funded
+// channel accounts — see docs/sequence-numbers.md and
+// examples/transaction-batcher-channel-accounts.ts.
+
 // Each task is a zero-argument async function that submits one transaction.
 const tasks: Array<() => Promise<rpc.Api.SendTransactionResponse>> = [];
 

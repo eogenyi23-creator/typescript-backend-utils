@@ -8,8 +8,12 @@
  * requests to your backend.
  *
  * What the handler checks on every inbound request:
- * - HMAC-SHA256 signature in the `x-stellar-signature` header (constant-time
- *   comparison via `crypto.timingSafeEqual`; also accepts `x-signature-sha256`)
+ * - HMAC-SHA256 signature in the `x-stellar-signature` header — accepted only
+ *   as exactly 64 hexadecimal characters (case-insensitive, optional
+ *   `sha256=` prefix), compared as decoded bytes via `crypto.timingSafeEqual`
+ *   (also accepts `x-signature-sha256`); anything else answers 401 rather
+ *   than throwing, including multi-byte characters that pass a string-length
+ *   check
  * - JSON body validity and required payload fields (`id`, `timestamp`, `type`, `data`)
  * - Payload age: rejects events older than `maxAgeSeconds` (default 300 s) and
  *   events more than 60 s in the future (clock-skew guard)
@@ -228,7 +232,13 @@ export function computeHorizonSignature(secret: string, rawBody: Buffer): string
 
 /**
  * Validates an inbound signature header against the expected HMAC.
- * Uses crypto.timingSafeEqual to prevent timing-attack signature guessing.
+ *
+ * Accepts only a 64-character hexadecimal signature, case-insensitive, with an
+ * optional `sha256=` prefix. Both sides are decoded from hex to raw bytes and
+ * compared with `crypto.timingSafeEqual`, so an uppercase encoding of the
+ * correct signature verifies and anything that is not exactly 64 hex characters
+ * (including multi-byte characters that pass a naive string-length check)
+ * returns `false` instead of throwing.
  */
 export function verifyHorizonSignature(
   secret: string,
@@ -238,9 +248,12 @@ export function verifyHorizonSignature(
   if (!signature) return false;
   // Strip optional "sha256=" prefix
   const normalised = signature.replace(/^sha256=/, "");
+  // Exactly 64 hexadecimal characters — nothing else can be a SHA-256 HMAC.
+  if (!/^[0-9a-fA-F]{64}$/.test(normalised)) return false;
   const expected = computeHorizonSignature(secret, rawBody);
-  if (normalised.length !== expected.length) return false;
-  return timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(normalised, "utf8"));
+  // Decode both sides as hex so the byte lengths always match and uppercase
+  // encodings of the same digest compare equal.
+  return timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(normalised, "hex"));
 }
 
 // ---------------------------------------------------------------------------

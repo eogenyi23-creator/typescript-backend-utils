@@ -366,6 +366,12 @@ const batcher = new TransactionBatcher<rpc.Api.SendTransactionResponse>({
   shouldRetry: (error, _attempt) => error.message.includes("txInsufficientFee"),
 });
 
+// Tasks that share one source account must not run concurrently: their
+// sequence numbers collide and the network rejects the extras with txBAD_SEQ.
+// Serialise such tasks with maxConcurrency: 1, or spread them across funded
+// channel accounts — see docs/sequence-numbers.md and
+// examples/transaction-batcher-channel-accounts.ts.
+
 // Each task is a zero-argument async function that submits one transaction.
 const tasks: Array<() => Promise<rpc.Api.SendTransactionResponse>> = [];
 
@@ -379,10 +385,16 @@ rejected.forEach((r) => {
 });
 ```
 
+Sequence numbers: transactions from one source account must carry consecutive sequence numbers, so running tasks for the same account concurrently will mostly fail with `txBadSeq`. See [`docs/sequence-numbers.md`](docs/sequence-numbers.md) for the two practical strategies and [`examples/transaction-batcher-channel-accounts.ts`](examples/transaction-batcher-channel-accounts.ts) for a channel-accounts example.
+
 ### Horizon Event Handler
 
 Verify and deduplicate HMAC-signed HTTP callbacks that deliver Horizon event data.
-The handler checks the `x-stellar-signature` header (HMAC-SHA256), rejects payloads
+The handler checks the `x-stellar-signature` header (HMAC-SHA256): the signature must be
+exactly 64 hexadecimal characters, case-insensitive, with an optional `sha256=` prefix,
+and is compared as decoded bytes with `crypto.timingSafeEqual`, so an uppercase encoding
+of the correct digest verifies while any non-hex header — including one whose characters
+are multi-byte — answers 401 instead of throwing. The handler rejects payloads
 older than `maxAgeSeconds` (default 300 s), and deduplicates by event ID.
 Horizon itself does not send webhooks; this handler is for use with a relay service
 (that you operate or choose). Pass the optional `now` config option to inject a clock:
@@ -460,6 +472,7 @@ typescript-backend-utils/
 │   ├── contract-cache.ts
 │   ├── rpc-rate-limiter.ts
 │   ├── transaction-batcher.ts
+│   ├── transaction-batcher-channel-accounts.ts  # Channel-account spread for concurrent submission
 │   ├── horizon-event-handler.ts
 │   ├── horizon-event-receiver.ts  # Complete Node http receiver example
 │   ├── wasm-pipeline.ts
@@ -488,6 +501,7 @@ typescript-backend-utils/
 │   └── contract/               # kv-test Soroban contract fixture (Rust source and cargo test snapshots)
 ├── docs/
 │   ├── claims-audit.md         # Factual claims mapped to code and tests
+│   ├── sequence-numbers.md     # Why concurrent submission from one account fails, and the two fixes
 │   ├── testnet.md              # Harness prerequisites and usage
 │   └── testnet-run.md          # Recorded output of the last full harness run
 ├── .github/workflows/
