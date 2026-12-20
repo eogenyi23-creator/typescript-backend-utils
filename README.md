@@ -284,7 +284,8 @@ transaction — it resolves with a `status` field (`PENDING`, `TRY_AGAIN_LATER`,
 
 `classifySendTransactionResponse` is a ready-made `evaluate` helper that maps
 `PENDING`/`DUPLICATE` → `success`, `TRY_AGAIN_LATER` → `retry`, and `ERROR`
-→ `fail`:
+→ `fail`. Retry delays follow exponential backoff with jitter, and the delay —
+jitter included — is capped at 30 s:
 
 <!-- example: transaction-batcher -->
 ```typescript

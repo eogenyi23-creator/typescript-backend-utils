@@ -9,6 +9,48 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-24 — fix/batcher-backoff-cap (issue #71: apply the 30 s backoff cap after jitter)
+
+#### Changes
+- **`src/transactionBatcher.ts`** — `calcBackoff()` previously computed
+  `Math.min(cap, base * multiplier ** attempt)` and then added jitter, so the
+  cap bounded only the exponential part: with the default `maxJitter` of
+  200 ms every capped retry could sleep up to 30.2 s, and a caller-supplied
+  large `maxJitter` exceeded the cap by that much on every attempt. The
+  exponential term is now left uncapped and the cap is applied to the final
+  delay — `Math.min(cap, exponential + Math.random() * maxJitter)` in additive
+  mode and `Math.min(cap, Math.random() * exponential)` in full-jitter mode.
+  Default-path delays for attempts 0, 1, 5 are unchanged.
+- **`tests/transactionBatcher.test.ts`** — new `TransactionBatcher — calcBackoff
+  cap after jitter` suite: `Math.random` mocked to 1 at a capped attempt
+  asserts recorded `setTimeout` delays never exceed 30,000 ms in both the
+  additive and full-jitter formulations (exact delay arrays asserted), plus a
+  jitter-pinned-to-0 test asserting the attempts 0, 1, 5 default-path values
+  (1,000 / 2,000 / 30,000 ms) are unchanged. A duplicated `jitterMode`
+  describe block present on `main` was removed — each test title is now
+  unique.
+- **`README.md`** — Transaction Batcher section now states that the retry
+  delay, jitter included, is capped at 30 s.
+- **`docs/configuration.md`** — `maxJitter` / `jitterMode` rows describe the
+  cap-after-jitter formulas.
+- **`docs/claims-audit.md`** — row 24 updated to the cap-after-jitter
+  formulas; rows 78–79 added for both jitter formulations.
+- **`tests/rpcRateLimiter.test.ts`** — restored the missing `validateTierName`
+  import so the suite compiles again (pre-existing breakage on `main`; the
+  `validateTierName` claims rows point at these tests).
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #71
+
 ### 2026-12-23 — fix/redis-cluster-claim-67 (issue #67: correct the Redis Cluster claim and pin one-key Lua usage with a test)
 
 #### Changes

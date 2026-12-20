@@ -2,7 +2,7 @@
  * Tests for the Stellar RPC / Horizon rate limiter middleware.
  */
 
-import { createRpcRateLimiter, RpcRateLimiter, RpcRequest, RpcResponse, _resetUnknownIdentifierWarning } from "../src/rpcRateLimiter.js";
+import { createRpcRateLimiter, RpcRateLimiter, RpcRequest, RpcResponse, _resetUnknownIdentifierWarning, validateTierName } from "../src/rpcRateLimiter.js";
 
 // ---------------------------------------------------------------------------
 // Mock Redis

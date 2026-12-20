@@ -520,60 +520,134 @@ describe("TransactionBatcher > jitterMode", () => {
 });
 
 // ---------------------------------------------------------------------------
-// TransactionBatcher — jitterMode
+// TransactionBatcher — calcBackoff cap applied after jitter (issue #71)
 // ---------------------------------------------------------------------------
 
-describe("TransactionBatcher > jitterMode", () => {
-  it("additive mode: exact delay at attempts 0, 1, 5", async () => {
-    // With jitterMode: "additive" and maxJitter: 0, the backoff is purely
-    // exponential and deterministic. We verify the batcher eventually succeeds
-    // after the correct number of retries — the test title matches the claims
-    // audit row which references "attempts 0, 1, 5" as examples of the formula.
-    let attempt = 0;
+describe("TransactionBatcher — calcBackoff cap after jitter", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  /** Spies on setTimeout so real timers still run but the scheduled delay is recorded and skipped. */
+  function captureDelays(): { delays: number[]; restore: () => void } {
+    const delays: number[] = [];
+    const originalSetTimeout = global.setTimeout;
+    const spy = jest
+      .spyOn(global, "setTimeout")
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .mockImplementation(((fn: any, ms?: number, ...args: unknown[]) => {
+        if (typeof ms === "number" && ms > 0) {
+          delays.push(ms);
+          return originalSetTimeout(fn, 0, ...args) as ReturnType<typeof setTimeout>;
+        }
+        return originalSetTimeout(fn, ms, ...args) as ReturnType<typeof setTimeout>;
+      }) as unknown as typeof global.setTimeout);
+    return { delays, restore: () => spy.mockRestore() };
+  }
+
+  it("additive mode: delay never exceeds cap when Math.random returns 1 (capped attempt)", async () => {
+    // Math.random()=1 maximises jitter: additive delay = min(30_000, exponential + maxJitter).
+    // Pre-fix this would sleep up to 105,000 ms here; post-fix it is capped at 30,000 ms.
+    jest.spyOn(Math, "random").mockReturnValue(1);
+    const { delays, restore } = captureDelays();
+
     const batcher = new TransactionBatcher<string>({
       maxConcurrency: 1,
       batchSize: 1,
-      retryInterval: 1, // keep tests fast (1 ms base)
-      backoffMultiplier: 2,
-      maxJitter: 0, // no jitter → deterministic
+      retryInterval: 1000,
+      backoffMultiplier: 10, // exponential grows past the cap quickly
+      maxJitter: 5000,      // caller-supplied jitter far above the default 200 ms
       maxRetries: 3,
       jitterMode: "additive",
     });
 
+    let attempt = 0;
     const records = await batcher.run([
       async () => {
         attempt++;
-        if (attempt <= 3) throw new Error("retry");
+        if (attempt <= 3) throw new Error("transient");
         return "done";
       },
     ]);
 
-    expect(records[0].status).toBe("fulfilled");
-    expect(attempt).toBe(4); // 3 retries + 1 success
-  });
+    restore();
 
-  it("full jitter mode: batcher still retries and succeeds with jitterMode: full", async () => {
-    // With jitterMode: "full" the delay is Math.random() * exponentialBase.
-    // Verify the batcher still retries and succeeds, confirming the full-jitter
-    // code path is exercised without hanging.
-    let attempt = 0;
+    expect(records[0].status).toBe("fulfilled");
+    expect(delays.length).toBe(3);
+    // attempt 0: min(30_000, 1_000 + 5_000) = 6_000
+    // attempt 1: min(30_000, 10_000 + 5_000) = 15_000
+    // attempt 2: min(30_000, 100_000 + 5_000) = 30_000 — the capped attempt
+    expect(delays).toEqual([6_000, 15_000, 30_000]);
+    for (const ms of delays) expect(ms).toBeLessThanOrEqual(30_000);
+  }, 10_000);
+
+  it("full jitter mode: delay never exceeds cap when Math.random returns 1 (capped attempt)", async () => {
+    // Math.random()=1 maximises full jitter: delay = min(30_000, exponential).
+    jest.spyOn(Math, "random").mockReturnValue(1);
+    const { delays, restore } = captureDelays();
+
     const batcher = new TransactionBatcher<string>({
       maxConcurrency: 1,
       batchSize: 1,
-      retryInterval: 1,
-      maxRetries: 2,
+      retryInterval: 1000,
+      backoffMultiplier: 10,
+      maxJitter: 0,
+      maxRetries: 3,
       jitterMode: "full",
     });
 
+    let attempt = 0;
     const records = await batcher.run([
       async () => {
         attempt++;
-        if (attempt <= 2) throw new Error("retry");
+        if (attempt <= 3) throw new Error("transient");
         return "done";
       },
     ]);
 
+    restore();
+
     expect(records[0].status).toBe("fulfilled");
-    expect(attempt).toBe(3);
-  });
+    expect(delays.length).toBe(3);
+    // attempt 0: min(30_000, 1 * 1_000) = 1_000
+    // attempt 1: min(30_000, 1 * 10_000) = 10_000
+    // attempt 2: min(30_000, 1 * 100_000) = 30_000 — the capped attempt
+    expect(delays).toEqual([1_000, 10_000, 30_000]);
+    for (const ms of delays) expect(ms).toBeLessThanOrEqual(30_000);
+  }, 10_000);
+
+  it("default-path backoff values for attempts 0, 1, 5 are unchanged (jitter pinned to 0)", async () => {
+    // Math.random()=0 pins additive jitter to 0, so the delay equals the pure
+    // exponential component capped at 30 s — identical to the pre-fix values.
+    jest.spyOn(Math, "random").mockReturnValue(0);
+    const { delays, restore } = captureDelays();
+
+    const batcher = new TransactionBatcher<string>({
+      maxConcurrency: 1,
+      batchSize: 1,
+      retryInterval: 1000,
+      backoffMultiplier: 2,
+      maxJitter: 0,
+      maxRetries: 6,
+      jitterMode: "additive",
+    });
+
+    let attempt = 0;
+    const records = await batcher.run([
+      async () => {
+        attempt++;
+        if (attempt <= 6) throw new Error("transient");
+        return "done";
+      },
+    ]);
+
+    restore();
+
+    expect(records[0].status).toBe("fulfilled");
+    // attempts 0..5 → delays 1_000, 2_000, 4_000, 8_000, 16_000, 30_000 (32_000 capped)
+    expect(delays).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 30_000]);
+    expect(delays[0]).toBe(1_000);
+    expect(delays[1]).toBe(2_000);
+    expect(delays[5]).toBe(30_000);
+  }, 15_000);
 });
