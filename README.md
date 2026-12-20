@@ -367,7 +367,11 @@ Sequence numbers: transactions from one source account must carry consecutive se
 ### Horizon Event Handler
 
 Verify and deduplicate HMAC-signed HTTP callbacks that deliver Horizon event data.
-The handler checks the `x-stellar-signature` header (HMAC-SHA256), rejects payloads
+The handler checks the `x-stellar-signature` header (HMAC-SHA256): the signature must be
+exactly 64 hexadecimal characters, case-insensitive, with an optional `sha256=` prefix,
+and is compared as decoded bytes with `crypto.timingSafeEqual`, so an uppercase encoding
+of the correct digest verifies while any non-hex header — including one whose characters
+are multi-byte — answers 401 instead of throwing. The handler rejects payloads
 older than `maxAgeSeconds` (default 300 s), and deduplicates by event ID.
 Horizon itself does not send webhooks; this handler is for use with a relay service
 (that you operate or choose). Pass the optional `now` config option to inject a clock:
