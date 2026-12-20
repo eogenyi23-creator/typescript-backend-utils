@@ -22,6 +22,7 @@ export {
   type ArchivedEntryResult,
   type CacheResult,
   type NotFoundResult,
+  type CacheEntry,
 } from "./contractCache.js";
 
 // Stellar RPC / Horizon rate limiter
