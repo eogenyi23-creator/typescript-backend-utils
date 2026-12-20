@@ -416,6 +416,27 @@ the event unseen so the relay can redeliver it, while `"drop-oldest"` discards
 the oldest buffered event. Consuming the queue (via `dequeue()`) stays your
 responsibility.
 
+**Custom idempotency stores:** pass any object that satisfies `IdempotencyStore` as
+the second argument to `createHorizonEventHandler()` / `HorizonEventHandler.create()`.
+The interface requires `has(id)` and `mark(id, ts)`. Optionally implement
+`hasAndMark(id, ts)` — when present, the handler calls it instead of `has()` + `mark()`
+for an atomic check-and-set, eliminating the TOCTOU race. Both built-in stores implement
+it. Example:
+
+```typescript
+// Minimal custom store (PostgreSQL, DynamoDB, etc.)
+const myStore: IdempotencyStore = {
+  has: async (id) => { /* query your DB */ return false; },
+  mark: async (id, ts) => { /* insert into your DB */ },
+  // Optional: implement hasAndMark for atomic check-and-set
+  hasAndMark: async (id, ts) => {
+    // Returns true if already seen, false if freshly marked
+    const inserted = await db.insertIfNotExists({ id, ts });
+    return !inserted;
+  },
+};
+```
+
 <!-- example: horizon-event-handler -->
 ```typescript
 import { HorizonEventHandler, expressHorizonHandler } from 'soroban-ts-sdk';

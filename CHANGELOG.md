@@ -9,6 +9,26 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-20 — fix/idempotency-store-interface-51 (issue #51: accept any IdempotencyStore via hasAndMark capability detection)
+
+#### Changes
+- **`src/horizonEventHandler.ts`** — `createHorizonEventHandler()` and `HorizonEventHandler.create()` now take `IdempotencyStore` instead of the union `HorizonIdempotencyStore | RedisIdempotencyStore`, so a hand-written store (e.g. PostgreSQL, DynamoDB) type-checks. The interface gained an optional `hasAndMark?(eventId, ts): boolean | Promise<boolean>` — `true` when the event was already seen. The atomic path is now selected by capability detection (`typeof idempotency.hasAndMark === "function"`), replacing the `instanceof RedisIdempotencyStore` check, and the fallback `has()`/`mark()` calls are awaited so async stores work. `HorizonIdempotencyStore` implements `hasAndMark`; `RedisIdempotencyStore` already did.
+- **`tests/horizonEventHandler.test.ts`** — new `IdempotencyStore — custom store via capability detection (issue #51)` block: a custom store without `hasAndMark` (fallback path, duplicate detection), a custom store with `hasAndMark` (atomic path chosen, `has()` never called), concurrent duplicate deliveries accepted exactly once, and `HorizonEventHandler.create()` accepting a custom store.
+- **`README.md`** — new "Custom idempotency stores" subsection showing how to write a store against `IdempotencyStore`, including the optional atomic `hasAndMark`.
+- **`docs/claims-audit.md`** — rows 87–89 record the capability-detection, fallback, and concurrency claims as `test-backed`.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #51
+
 ### 2026-12-27 — docs/transaction-batcher-sequence-numbers (issue #47: document sequence-number handling for concurrent submission)
 
 #### Changes
