@@ -15,6 +15,7 @@ import {
   ContractCache,
   LedgerSequenceTracker,
   encodeContractKey,
+  escapeRedisGlob,
   serializeCacheValue,
   deserializeCacheValue,
   ContractStateKey,
@@ -85,6 +86,42 @@ class MockRedis {
     const existed = this.store.has(key);
     this.store.delete(key);
     return existed ? 1 : 0;
+  }
+
+  async scan(cursor: string, _matchKw: string, pattern: string, _countKw: string, count: number): Promise<[string, string[]]> {
+    await this.delay();
+    if (this.shouldError) throw new Error("Redis connection error");
+    // Simple non-cursor mock: return all matching keys on cursor "0", then "0" to signal done
+    if (cursor !== "0") return ["0", []];
+    const glob = pattern.replace(/\\\*/g, "\x00").replace(/\\\?/g, "\x01").replace(/\*/, ".*").replace(/\?/, ".").replace(/\x00/g, "*").replace(/\x01/g, "?");
+    // For tests: convert Redis glob to a regex. Simplified: only handle '*' wildcard
+    const regexPattern = pattern
+      .replace(/\\\[/g, "\x02").replace(/\\\]/g, "\x03")
+      .replace(/\\\*/g, "\x04").replace(/\\\?/g, "\x05")
+      .replace(/\\\\/g, "\x06")
+      .replace(/[.*+^${}()|[\]\\]/g, "\\$&")
+      .replace(/\*/g, ".*").replace(/\?/g, ".")
+      .replace(/\x02/g, "\\[").replace(/\x03/g, "\\]")
+      .replace(/\x04/g, "\\*").replace(/\x05/g, "\\?")
+      .replace(/\x06/g, "\\\\");
+    const re = new RegExp(`^${regexPattern}$`);
+    const allKeys = Array.from(this.store.keys()).filter((k) => re.test(k));
+    // Return in pages of `count`
+    return ["0", allKeys.slice(0, count)];
+  }
+
+  async unlink(...keys: string[]): Promise<number> {
+    await this.delay();
+    if (this.shouldError) throw new Error("Redis connection error");
+    let count = 0;
+    for (const key of keys) {
+      if (this.store.has(key)) { this.store.delete(key); count++; }
+    }
+    return count;
+  }
+
+  keys(): string[] {
+    return Array.from(this.store.keys());
   }
 }
 
@@ -936,5 +973,412 @@ describe("ContractCache — BigInt/Uint8Array/Date value types", () => {
     await expect(
       cache.set(key, makeEntry(badValue, { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }))
     ).rejects.toThrow(/soroban:CBAD:fn-value/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// escapeRedisGlob
+// ---------------------------------------------------------------------------
+
+describe("escapeRedisGlob", () => {
+  it("passes through a plain contract ID unchanged", () => {
+    expect(escapeRedisGlob("CCONTRACT123")).toBe("CCONTRACT123");
+  });
+
+  it("escapes * so it is treated literally in a MATCH pattern", () => {
+    expect(escapeRedisGlob("C*TRICKY")).toBe("C\\*TRICKY");
+  });
+
+  it("escapes ? so it is treated literally in a MATCH pattern", () => {
+    expect(escapeRedisGlob("C?TRICKY")).toBe("C\\?TRICKY");
+  });
+
+  it("escapes [ and ] so bracket expressions are not interpreted", () => {
+    expect(escapeRedisGlob("C[AB]X")).toBe("C\\[AB\\]X");
+  });
+
+  it("escapes backslash", () => {
+    expect(escapeRedisGlob("C\\X")).toBe("C\\\\X");
+  });
+
+  it("escapes multiple glob characters in one string", () => {
+    expect(escapeRedisGlob("*?[abc]\\")).toBe("\\*\\?\\[abc\\]\\\\");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// encodeContractKey — keyPrefix support
+// ---------------------------------------------------------------------------
+
+describe("encodeContractKey — keyPrefix", () => {
+  it("uses 'soroban:' as the default prefix", () => {
+    expect(encodeContractKey(makeKey("CA", "k"))).toBe("soroban:CA:k");
+  });
+
+  it("uses a custom prefix when provided", () => {
+    expect(encodeContractKey(makeKey("CA", "k"), "svc-a:")).toBe("svc-a:CA:k");
+  });
+
+  it("empty string prefix produces <contractId>:<storageKey>", () => {
+    expect(encodeContractKey(makeKey("CA", "k"), "")).toBe("CA:k");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// LRUCache — deleteByPrefix
+// ---------------------------------------------------------------------------
+
+describe("LRUCache — deleteByPrefix", () => {
+  it("removes all keys with the given prefix and returns count", () => {
+    const cache = new LRUCache<{ v: number; expiresAt: number }>(20);
+    cache.set("soroban:CA:k1", { v: 1, expiresAt: Date.now() + 60_000 });
+    cache.set("soroban:CA:k2", { v: 2, expiresAt: Date.now() + 60_000 });
+    cache.set("soroban:CB:k3", { v: 3, expiresAt: Date.now() + 60_000 });
+
+    const removed = cache.deleteByPrefix("soroban:CA:");
+    expect(removed).toBe(2);
+    expect(cache.has("soroban:CA:k1")).toBe(false);
+    expect(cache.has("soroban:CA:k2")).toBe(false);
+    expect(cache.has("soroban:CB:k3")).toBe(true);
+    expect(cache.size).toBe(1);
+  });
+
+  it("returns 0 when no keys match the prefix", () => {
+    const cache = new LRUCache<{ v: number; expiresAt: number }>(10);
+    cache.set("soroban:CA:k", { v: 1, expiresAt: Date.now() + 60_000 });
+    expect(cache.deleteByPrefix("soroban:CNONE:")).toBe(0);
+    expect(cache.size).toBe(1);
+  });
+
+  it("does not refresh recency of surviving entries", () => {
+    // Fill to capacity=3: A(LRU), B, C(MRU)
+    const cache = new LRUCache<{ v: number; expiresAt: number }>(3);
+    cache.set("soroban:CA:x", { v: 1, expiresAt: Date.now() + 60_000 });
+    cache.set("soroban:CB:y", { v: 2, expiresAt: Date.now() + 60_000 });
+    cache.set("soroban:CC:z", { v: 3, expiresAt: Date.now() + 60_000 });
+
+    // deleteByPrefix removes CA; now CB(LRU), CC(MRU), size=2
+    cache.deleteByPrefix("soroban:CA:");
+
+    // Add two entries to bring us back to capacity and force an eviction.
+    // If deleteByPrefix accidentally refreshed CB's recency, CD would evict CC.
+    // If deleteByPrefix did NOT refresh CB's recency, CD takes the third slot
+    // (no eviction, size=3), and CE evicts CB (the LRU).
+    cache.set("soroban:CD:w", { v: 4, expiresAt: Date.now() + 60_000 }); // size=3, no eviction
+    cache.set("soroban:CE:v", { v: 5, expiresAt: Date.now() + 60_000 }); // size=4 → evict CB (LRU)
+
+    expect(cache.has("soroban:CB:y")).toBe(false); // CB evicted (LRU after deleteByPrefix)
+    expect(cache.has("soroban:CC:z")).toBe(true);  // CC survives
+    expect(cache.has("soroban:CD:w")).toBe(true);  // CD survives
+    expect(cache.has("soroban:CE:v")).toBe(true);  // CE survives
+    expect(cache.size).toBe(3);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ContractCache — keyPrefix isolation
+// ---------------------------------------------------------------------------
+
+describe("ContractCache — keyPrefix isolation", () => {
+  it("two caches with different prefixes do not see each other's data (L1 only)", async () => {
+    const tracker = new LedgerSequenceTracker(async () => 900);
+    tracker.seed(900);
+    const cacheA = new ContractCache(
+      { keyPrefix: "svc-a:", avgLedgerCloseSecs: 5 },
+      null,
+      tracker
+    );
+    const cacheB = new ContractCache(
+      { keyPrefix: "svc-b:", avgLedgerCloseSecs: 5 },
+      null,
+      tracker
+    );
+
+    const key = makeKey("CSHARED", "balance");
+    await cacheA.set(key, makeEntry("from-a", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }));
+
+    // Cache A can read it back
+    const a = await cacheA.get(key);
+    expect((a as { value: string }).value).toBe("from-a");
+
+    // Cache B must not see it (different namespace)
+    expect(await cacheB.get(key)).toBeUndefined();
+  });
+
+  it("two caches with different prefixes do not see each other's data in Redis", async () => {
+    const redis = new MockRedis();
+    const tracker = new LedgerSequenceTracker(async () => 900);
+    tracker.seed(900);
+    const cacheA = new ContractCache(
+      { keyPrefix: "svc-a:", avgLedgerCloseSecs: 5 },
+      redis as never,
+      tracker
+    );
+    const cacheB = new ContractCache(
+      { keyPrefix: "svc-b:", avgLedgerCloseSecs: 5 },
+      redis as never,
+      tracker
+    );
+
+    const key = makeKey("CSHARED", "balance");
+    await cacheA.set(key, makeEntry("from-a", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }));
+
+    // Clear L1 on both so reads go to Redis
+    cacheA.clearL1();
+    cacheB.clearL1();
+
+    const a = await cacheA.get(key);
+    expect((a as { value: string }).value).toBe("from-a");
+    expect(await cacheB.get(key)).toBeUndefined();
+  });
+
+  it("delete() uses the correct prefix so it only removes from the right namespace", async () => {
+    const redis = new MockRedis();
+    const tracker = new LedgerSequenceTracker(async () => 900);
+    tracker.seed(900);
+    const cacheA = new ContractCache(
+      { keyPrefix: "svc-a:", avgLedgerCloseSecs: 5 },
+      redis as never,
+      tracker
+    );
+    const cacheB = new ContractCache(
+      { keyPrefix: "svc-b:", avgLedgerCloseSecs: 5 },
+      redis as never,
+      tracker
+    );
+
+    const key = makeKey("C1", "k");
+    await cacheA.set(key, makeEntry("a-val", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }));
+    await cacheB.set(key, makeEntry("b-val", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }));
+
+    // Delete from A only
+    await cacheA.delete(key);
+    cacheA.clearL1();
+    cacheB.clearL1();
+
+    expect(await cacheA.get(key)).toBeUndefined();
+    const b = await cacheB.get(key);
+    expect((b as { value: string }).value).toBe("b-val");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ContractCache — invalidateContract (fake Redis with SCAN cursor pages)
+// ---------------------------------------------------------------------------
+
+/**
+ * A mock Redis that implements paginated SCAN behaviour, simulating multiple
+ * cursor pages to verify that invalidateContract() iterates until cursor=0.
+ */
+class PaginatedScanMockRedis {
+  store: Map<string, string> = new Map();
+  scanError = false;
+  unlinkError = false;
+
+  async get(key: string): Promise<string | null> {
+    return this.store.get(key) ?? null;
+  }
+
+  async set(key: string, value: string, _mode?: string, _ttl?: number): Promise<string> {
+    this.store.set(key, value);
+    return "OK";
+  }
+
+  async del(key: string): Promise<number> {
+    const existed = this.store.has(key);
+    this.store.delete(key);
+    return existed ? 1 : 0;
+  }
+
+  /**
+   * Paginated SCAN: returns `count` matching keys per call.
+   * Cursor is a numeric index into the sorted array of matching keys.
+   */
+  async scan(cursor: string, _matchKw: string, pattern: string, _countKw: string, count: number): Promise<[string, string[]]> {
+    if (this.scanError) throw new Error("Redis SCAN error");
+    // Convert Redis glob pattern to a JS regex
+    const regexStr = pattern
+      .replace(/\\\*/g, "\x01").replace(/\\\?/g, "\x02")
+      .replace(/\\\[/g, "\x03").replace(/\\\]/g, "\x04")
+      .replace(/\\\\/g, "\x05")
+      .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+      .replace(/\*/g, ".*").replace(/\?/g, ".")
+      .replace(/\x01/g, "\\*").replace(/\x02/g, "\\?")
+      .replace(/\x03/g, "\\[").replace(/\x04/g, "\\]")
+      .replace(/\x05/g, "\\\\");
+    const re = new RegExp(`^${regexStr}$`);
+    const matching = Array.from(this.store.keys()).filter((k) => re.test(k)).sort();
+
+    const idx = cursor === "0" ? 0 : parseInt(cursor, 10);
+    const page = matching.slice(idx, idx + count);
+    const nextIdx = idx + page.length;
+    const nextCursor = nextIdx >= matching.length ? "0" : String(nextIdx);
+
+    return [nextCursor, page];
+  }
+
+  async unlink(...keys: string[]): Promise<number> {
+    if (this.unlinkError) throw new Error("Redis UNLINK error");
+    let count = 0;
+    for (const key of keys) {
+      if (this.store.has(key)) { this.store.delete(key); count++; }
+    }
+    return count;
+  }
+}
+
+describe("ContractCache — invalidateContract", () => {
+  function makeCache(redis: PaginatedScanMockRedis | null = null, keyPrefix = "soroban:") {
+    const tracker = new LedgerSequenceTracker(async () => 900);
+    tracker.seed(900);
+    return new ContractCache(
+      { keyPrefix, avgLedgerCloseSecs: 5 },
+      redis as never,
+      tracker
+    );
+  }
+
+  async function populateKeys(
+    cache: ContractCache,
+    contractId: string,
+    keys: string[],
+  ): Promise<void> {
+    for (const k of keys) {
+      await cache.set(
+        { contractId, storageKey: k },
+        makeEntry(`val:${k}`, { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 })
+      );
+    }
+  }
+
+  it("removes all L1 entries for a contract and returns the count", async () => {
+    const cache = makeCache();
+    await populateKeys(cache, "CA", ["k1", "k2", "k3"]);
+    await populateKeys(cache, "CB", ["x1", "x2"]);
+
+    const removed = await cache.invalidateContract("CA");
+
+    expect(removed).toBe(3);
+    expect(await cache.get({ contractId: "CA", storageKey: "k1" })).toBeUndefined();
+    expect(await cache.get({ contractId: "CA", storageKey: "k2" })).toBeUndefined();
+    expect(await cache.get({ contractId: "CA", storageKey: "k3" })).toBeUndefined();
+    // CB must be untouched
+    expect((await cache.get({ contractId: "CB", storageKey: "x1" }) as { value: string }).value).toBe("val:x1");
+  });
+
+  it("returns 0 when the contract has no cached entries", async () => {
+    const cache = makeCache();
+    await populateKeys(cache, "CB", ["k1"]);
+    const removed = await cache.invalidateContract("CA");
+    expect(removed).toBe(0);
+  });
+
+  it("removes entries from Redis across multiple SCAN cursor pages", async () => {
+    const redis = new PaginatedScanMockRedis();
+    const cache = makeCache(redis);
+
+    // Populate 15 keys for CA and 5 for CB
+    await populateKeys(cache, "CA", Array.from({ length: 15 }, (_, i) => `key${i}`));
+    await populateKeys(cache, "CB", Array.from({ length: 5 }, (_, i) => `other${i}`));
+
+    // Clear L1 so only Redis is populated
+    cache.clearL1();
+
+    // Use scanCount=5 to force 3 cursor pages for CA's 15 keys
+    const removed = await cache.invalidateContract("CA", 5);
+
+    // 15 Redis entries removed (L1 was empty)
+    expect(removed).toBe(15);
+
+    // All CA keys gone from Redis
+    for (let i = 0; i < 15; i++) {
+      expect(redis.store.has(`soroban:CA:key${i}`)).toBe(false);
+    }
+    // CB keys still present
+    for (let i = 0; i < 5; i++) {
+      expect(redis.store.has(`soroban:CB:other${i}`)).toBe(true);
+    }
+  });
+
+  it("counts both L1 and Redis removals separately", async () => {
+    const redis = new PaginatedScanMockRedis();
+    const cache = makeCache(redis);
+
+    // Populate 3 keys — they end up in both L1 and Redis
+    await populateKeys(cache, "CA", ["k1", "k2", "k3"]);
+
+    // Both L1 and Redis have 3 entries each
+    const removed = await cache.invalidateContract("CA");
+
+    // 3 from L1 + 3 from Redis
+    expect(removed).toBe(6);
+  });
+
+  it("still clears L1 and returns L1 count when Redis SCAN throws", async () => {
+    const redis = new PaginatedScanMockRedis();
+    redis.scanError = true;
+    const cache = makeCache(redis);
+    await populateKeys(cache, "CA", ["k1", "k2"]);
+
+    const removed = await cache.invalidateContract("CA");
+
+    // Only L1 count returned (Redis scan failed — Redis keys survive)
+    expect(removed).toBe(2);
+    // L1 is empty — but Redis still has the entries, so get() will find them
+    // in Redis and back-fill L1. This is the documented tolerance behaviour.
+    // We just verify that removed === 2 (L1 cleared) and no exception was thrown.
+  });
+
+  it("escapes glob characters in a contractId that contains * ? [ ] \\", async () => {
+    const redis = new PaginatedScanMockRedis();
+    const cache = makeCache(redis);
+
+    // A tricky contractId with glob characters
+    const trickyId = "C*?[X]\\";
+    await cache.set(
+      { contractId: trickyId, storageKey: "k" },
+      makeEntry("v", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 })
+    );
+
+    // Populate a benign key that should NOT be matched accidentally
+    await populateKeys(cache, "COTHER", ["k"]);
+
+    cache.clearL1();
+
+    const removed = await cache.invalidateContract(trickyId);
+
+    // Only the tricky contractId's key should be removed
+    expect(removed).toBe(1);
+    // COTHER must survive
+    expect(redis.store.has("soroban:COTHER:k")).toBe(true);
+  });
+
+  it("respects keyPrefix in MATCH pattern — does not touch keys from another prefix", async () => {
+    const redis = new PaginatedScanMockRedis();
+    const cacheA = makeCache(redis, "svc-a:");
+    const cacheB = makeCache(redis, "svc-b:");
+
+    await populateKeys(cacheA, "CA", ["k1", "k2"]);
+    await populateKeys(cacheB, "CA", ["k1", "k2"]);
+
+    cacheA.clearL1();
+    cacheB.clearL1();
+
+    const removed = await cacheA.invalidateContract("CA");
+
+    // Only svc-a: keys removed (2 from Redis)
+    expect(removed).toBe(2);
+    expect(redis.store.has("svc-a:CA:k1")).toBe(false);
+    expect(redis.store.has("svc-a:CA:k2")).toBe(false);
+    expect(redis.store.has("svc-b:CA:k1")).toBe(true);
+    expect(redis.store.has("svc-b:CA:k2")).toBe(true);
+  });
+
+  it("works without Redis (L1-only mode)", async () => {
+    const cache = makeCache(null);
+    await populateKeys(cache, "CA", ["k1", "k2", "k3"]);
+    const removed = await cache.invalidateContract("CA");
+    expect(removed).toBe(3);
+    expect(await cache.get({ contractId: "CA", storageKey: "k1" })).toBeUndefined();
   });
 });

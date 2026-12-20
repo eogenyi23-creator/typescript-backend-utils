@@ -25,7 +25,6 @@ import { Redis } from "ioredis";
 import { createRpcRateLimiter, RpcRequest, RpcResponse } from "../../src/rpcRateLimiter.js";
 import { ContractCache, LedgerSequenceTracker, ContractStateKey } from "../../src/contractCache.js";
 import { RedisIdempotencyStore } from "../../src/horizonEventHandler.js";
-
 // ---------------------------------------------------------------------------
 // Skip guard
 // ---------------------------------------------------------------------------
@@ -420,3 +419,73 @@ maybeDescribe("RedisIdempotencyStore — real Redis", () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// ContractCache — invalidateContract with real Redis (1,000 keys)
+// ---------------------------------------------------------------------------
+
+maybeDescribe("ContractCache — invalidateContract real Redis", () => {
+  let redis: Redis;
+
+  beforeEach(async () => {
+    redis = makeRedis();
+    await redis.ping();
+  });
+
+  afterEach(async () => {
+    await closeRedis(redis);
+  });
+
+  it("removes only the target contract's 1,000 keys and leaves the other contract's keys intact", async () => {
+    // Use a unique prefix so this test does not interfere with other tests.
+    const prefix = `inttest-${process.pid}-${Date.now()}:`;
+    const tracker = new LedgerSequenceTracker(async () => 900);
+    tracker.seed(900);
+    const cache = new ContractCache(
+      { keyPrefix: prefix, avgLedgerCloseSecs: 5, redisTimeoutMs: 10_000 },
+      redis,
+      tracker
+    );
+
+    const contractA = `CA${process.pid}${Date.now()}`;
+    const contractB = `CB${process.pid}${Date.now()}`;
+
+    // Write 1,000 keys for A and 10 keys for B
+    const writes: Promise<void>[] = [];
+    for (let i = 0; i < 1000; i++) {
+      writes.push(cache.set(
+        { contractId: contractA, storageKey: `k${i}` },
+        { value: `v${i}`, liveUntilLedgerSeq: 1_000_000, durability: "persistent", fetchedAtLedger: 900 }
+      ));
+    }
+    for (let i = 0; i < 10; i++) {
+      writes.push(cache.set(
+        { contractId: contractB, storageKey: `k${i}` },
+        { value: `v${i}`, liveUntilLedgerSeq: 1_000_000, durability: "persistent", fetchedAtLedger: 900 }
+      ));
+    }
+    await Promise.all(writes);
+
+    // Verify counts in Redis before invalidation
+    const aKeysBefore = await redis.keys(`${prefix}${contractA}:*`);
+    const bKeysBefore = await redis.keys(`${prefix}${contractB}:*`);
+    expect(aKeysBefore.length).toBe(1000);
+    expect(bKeysBefore.length).toBe(10);
+
+    // Invalidate contract A with a small scanCount to exercise multiple cursor pages
+    cache.clearL1();
+    const removed = await cache.invalidateContract(contractA, 50);
+
+    // Redis should have 1,000 entries removed (L1 was empty when we called invalidate)
+    expect(removed).toBe(1000);
+
+    const aKeysAfter = await redis.keys(`${prefix}${contractA}:*`);
+    const bKeysAfter = await redis.keys(`${prefix}${contractB}:*`);
+    expect(aKeysAfter.length).toBe(0);
+    expect(bKeysAfter.length).toBe(10);
+
+    // Clean up B's keys too
+    for (let i = 0; i < 10; i++) {
+      await redis.del(`${prefix}${contractB}:k${i}`);
+    }
+  }, 30_000);
+});

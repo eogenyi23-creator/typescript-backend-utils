@@ -12,6 +12,7 @@ export {
   LRUCache,
   LedgerSequenceTracker,
   encodeContractKey,
+  escapeRedisGlob,
   serializeCacheValue,
   deserializeCacheValue,
   type ContractCacheConfig,

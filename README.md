@@ -130,6 +130,12 @@ supported — `set()` throws a `TypeError` naming the cache key so the caller
 knows the entry was not stored. Old Redis entries written as plain JSON before
 this serialiser was introduced are still readable.
 
+**Key prefix:** `ContractCacheConfig.keyPrefix` (default `"soroban:"`) namespaces every Redis key so multiple services sharing one Redis instance do not collide. Two caches with different prefixes are fully isolated — `get`, `set`, `delete`, and `invalidateContract` all use the configured prefix.
+
+**Contract invalidation:** `cache.invalidateContract(contractId)` removes every cached entry for a contract from both L1 and Redis. Use it after a contract upgrade or state migration. L1 is always cleared; Redis is scanned with SCAN/MATCH in pages of `scanCount` (default 100) and unlinked with UNLINK. Redis failures are tolerated — L1 is still cleared. Returns the total entries removed (L1 count + Redis count).
+
+> **Redis Cluster:** `invalidateContract()` uses `SCAN` on a single node and is not supported in Redis Cluster deployments, where keys are sharded across nodes.
+
 <!-- example: contract-cache -->
 ```typescript
 import { ContractCache } from 'soroban-ts-sdk';
