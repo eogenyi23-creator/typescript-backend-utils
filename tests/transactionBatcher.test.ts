@@ -651,3 +651,211 @@ describe("TransactionBatcher — calcBackoff cap after jitter", () => {
     expect(delays[5]).toBe(30_000);
   }, 15_000);
 });
+
+// ---------------------------------------------------------------------------
+// TransactionBatcher — pool scheduling mode (issue #48)
+// ---------------------------------------------------------------------------
+
+describe("TransactionBatcher — pool scheduling mode (issue #48)", () => {
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  interface RunTrace {
+    running: number;
+    max: number;
+    startedAt: number[];
+    endedAt: number[];
+    executed: boolean[];
+  }
+
+  function makeTimedTasks(durations: number[]): {
+    tasks: TransactionTask<number>[];
+    trace: RunTrace;
+  } {
+    const trace: RunTrace = {
+      running: 0,
+      max: 0,
+      startedAt: new Array<number>(durations.length).fill(NaN),
+      endedAt: new Array<number>(durations.length).fill(NaN),
+      executed: new Array<boolean>(durations.length).fill(false),
+    };
+    const tasks = durations.map((durationMs, i) => async () => {
+      trace.executed[i] = true;
+      trace.running++;
+      trace.max = Math.max(trace.max, trace.running);
+      trace.startedAt[i] = Date.now();
+      await new Promise<void>((resolve) => setTimeout(resolve, durationMs));
+      trace.endedAt[i] = Date.now();
+      trace.running--;
+      return i;
+    });
+    return { tasks, trace };
+  }
+
+  /** Advances the mocked clock far enough for every scheduled timer to fire. */
+  async function drive<T>(pending: Promise<T>): Promise<T> {
+    await jest.advanceTimersByTimeAsync(60_000);
+    return pending;
+  }
+
+  it("pool mode finishes a mixed-duration workload earlier than batch mode without exceeding maxConcurrency", async () => {
+    jest.useFakeTimers();
+    const durations = [400, 50, 50, 50, 50, 50];
+
+    // Batch mode: groups of batchSize, waits for the whole group to settle.
+    const batchSetup = makeTimedTasks(durations);
+    const batcher = new TransactionBatcher<number>({
+      maxConcurrency: 2,
+      batchSize: 2,
+      retryInterval: 1,
+      maxRetries: 0,
+      maxJitter: 0,
+      mode: "batch",
+    });
+    const batchRecords = await drive(batcher.run(batchSetup.tasks));
+    const batchElapsed =
+      Math.max(...batchSetup.trace.endedAt) - Math.min(...batchSetup.trace.startedAt);
+
+    // Pool mode: same tasks, same concurrency cap.
+    const poolSetup = makeTimedTasks(durations);
+    const poolBatcher = new TransactionBatcher<number>({
+      maxConcurrency: 2,
+      batchSize: 2,
+      retryInterval: 1,
+      maxRetries: 0,
+      maxJitter: 0,
+      mode: "pool",
+    });
+    const poolRecords = await drive(poolBatcher.run(poolSetup.tasks));
+    const poolElapsed =
+      Math.max(...poolSetup.trace.endedAt) - Math.min(...poolSetup.trace.startedAt);
+
+    // Both runs fulfil every task within the concurrency cap.
+    expect(batchRecords.every((r) => r.status === "fulfilled")).toBe(true);
+    expect(poolRecords.every((r) => r.status === "fulfilled")).toBe(true);
+    expect(batchSetup.trace.max).toBeLessThanOrEqual(2);
+    expect(poolSetup.trace.max).toBeLessThanOrEqual(2);
+
+    // Batch mode must wait for the slow task's group: batches of 2 over
+    // [400,50],[50,50],[50,50] take 500 ms of virtual time.
+    expect(batchElapsed).toBeGreaterThanOrEqual(490);
+    expect(batchElapsed).toBeLessThanOrEqual(560);
+    // Pool mode refills slots immediately, so the run is bounded by the slow
+    // task alone (~400 ms of virtual time).
+    expect(poolElapsed).toBeLessThanOrEqual(450);
+    expect(poolElapsed).toBeLessThan(batchElapsed);
+  });
+
+  it("pool mode ignores batchSize — with batchSize 1 and maxConcurrency 2 two tasks run concurrently", async () => {
+    jest.useFakeTimers();
+    const { tasks, trace } = makeTimedTasks([100, 100, 100, 100]);
+    const batcher = new TransactionBatcher<number>({
+      maxConcurrency: 2,
+      batchSize: 1, // batch mode would serialise; pool mode must ignore it
+      retryInterval: 1,
+      maxRetries: 0,
+      maxJitter: 0,
+      mode: "pool",
+    });
+    const records = await drive(batcher.run(tasks));
+    expect(trace.max).toBe(2);
+    expect(records.every((r) => r.status === "fulfilled")).toBe(true);
+  });
+
+  it("pool mode returns results in input order even when tasks finish out of order", async () => {
+    jest.useFakeTimers();
+    const { tasks } = makeTimedTasks([400, 50, 300, 50]);
+    const batcher = new TransactionBatcher<number>({
+      maxConcurrency: 4,
+      batchSize: 1,
+      retryInterval: 1,
+      maxRetries: 0,
+      maxJitter: 0,
+      mode: "pool",
+    });
+    const records = await drive(batcher.run(tasks));
+    expect(records.map((r) => r.status)).toEqual(["fulfilled", "fulfilled", "fulfilled", "fulfilled"]);
+    expect(records.map((r) => r.result)).toEqual([0, 1, 2, 3]);
+  });
+
+  it("getStatus() reports live task statuses during a pool run", async () => {
+    jest.useFakeTimers();
+    const { tasks } = makeTimedTasks([500, 500, 500, 500, 500, 500]);
+    const batcher = new TransactionBatcher<number>({
+      maxConcurrency: 2,
+      batchSize: 2,
+      retryInterval: 1,
+      maxRetries: 0,
+      maxJitter: 0,
+      mode: "pool",
+    });
+    const pending = batcher.run(tasks);
+    // run() starts maxConcurrency tasks synchronously before its first await;
+    // every record is still pending at this point.
+    const midRun = batcher.getStatus();
+    expect(midRun.pending).toHaveLength(6);
+    const records = await drive(pending);
+    expect(records.every((r) => r.status === "fulfilled")).toBe(true);
+    expect(batcher.getStatus().pending).toHaveLength(0);
+  });
+
+  it("abort during pool mode marks unstarted tasks rejected with AbortError", async () => {
+    jest.useFakeTimers();
+    const controller = new AbortController();
+    const { tasks, trace } = makeTimedTasks([400, 400, 50, 50, 50, 50]);
+    const batcher = new TransactionBatcher<number>({
+      maxConcurrency: 2,
+      batchSize: 2,
+      retryInterval: 1,
+      maxRetries: 0,
+      maxJitter: 0,
+      mode: "pool",
+    });
+    const pending = batcher.run(tasks, controller.signal);
+    // Two slow tasks are running; abort before any quick task gets a slot.
+    await jest.advanceTimersByTimeAsync(25);
+    controller.abort();
+    const records = await drive(pending);
+
+    const executedCount = trace.executed.filter(Boolean).length;
+    expect(executedCount).toBeLessThan(6);
+    records.forEach((record, i) => {
+      if (!trace.executed[i]) {
+        expect(record.status).toBe("rejected");
+        expect(record.error?.message).toBe("Aborted");
+      }
+    });
+    expect(records.some((r) => r.status === "rejected")).toBe(true);
+  });
+
+  it("rejects an invalid mode string with a TypeError naming mode", () => {
+    expect(() =>
+      new TransactionBatcher<number>({
+        maxConcurrency: 2,
+        batchSize: 2,
+        retryInterval: 1,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        mode: "greedy" as any,
+      })
+    ).toThrow(/mode/);
+  });
+
+  it("accepts mode: \"batch\" explicitly and keeps current grouped behaviour", async () => {
+    jest.useFakeTimers();
+    const { tasks, trace } = makeTimedTasks([100, 100, 100, 100]);
+    const batcher = new TransactionBatcher<number>({
+      maxConcurrency: 2,
+      batchSize: 1,
+      retryInterval: 1,
+      maxRetries: 0,
+      maxJitter: 0,
+      mode: "batch",
+    });
+    const records = await drive(batcher.run(tasks));
+    // batchSize 1 serialises in batch mode — the discriminator against pool mode.
+    expect(trace.max).toBe(1);
+    expect(records.every((r) => r.status === "fulfilled")).toBe(true);
+  });
+});

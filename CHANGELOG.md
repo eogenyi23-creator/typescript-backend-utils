@@ -9,6 +9,44 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-27 — feat/transaction-batcher-pool-mode (issue #48: optional "pool" scheduling mode so a slow task does not idle free slots)
+
+#### Changes
+- **`src/transactionBatcher.ts`** — new optional `mode: "batch" | "pool"` config
+  option (default `"batch"`, the previous behaviour). `"batch"` still dispatches
+  `batchSize` tasks and waits for the whole group to settle via
+  `Promise.allSettled()`. `"pool"` runs through a new `_executePool()` loop that
+  keeps up to `maxConcurrency` tasks running at all times, starting the next
+  task as soon as any slot frees, and ignores `batchSize`. Result ordering by
+  input position, abort handling (unstarted tasks rejected with
+  `AbortError`), per-task status tracking, retry/backoff, and the end-of-run
+  memory flush are shared by both modes. A `mode` value other than the two
+  literals throws a `TypeError` naming `mode` at construction time.
+- **`tests/transactionBatcher.test.ts`** — new `pool scheduling mode
+  (issue #48)` describe block with seven fake-timer tests: pool finishes a
+  mixed-duration workload earlier than batch mode without exceeding
+  `maxConcurrency`; pool ignores `batchSize`; results come back in input
+  order; `getStatus()` reports live statuses mid-run; abort rejects unstarted
+  tasks; invalid `mode` throws; explicit `"batch"` keeps grouped behaviour.
+- **`docs/configuration.md`** — `mode` row added to the `TransactionBatcherConfig`
+  table.
+- **`README.md`** — Transaction Batcher section documents both scheduling modes
+  with a timing table for the slow-task-idles-slots scenario.
+- **`docs/claims-audit.md`** — rows 87–91 added for the new behaviour.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+npm run check:config-docs → all Config/Options properties documented ✓
+```
+
+Closes #48
+
 ### 2026-12-20 — fix/rate-limiter-config-validation (issue #36: validate limiter config and tier at creation instead of failing inside Lua)
 
 #### Changes
