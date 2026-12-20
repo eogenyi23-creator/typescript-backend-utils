@@ -87,8 +87,12 @@ resolvable source address.
 ### `horizonEventHandler`
 
 - Uses `crypto.timingSafeEqual` for HMAC-SHA256 signature verification against the
-  `x-stellar-signature` header (also accepts `x-signature-sha256`). Never compare
-  signatures with `===`.
+  `x-stellar-signature` header (also accepts `x-signature-sha256`). The signature is
+  accepted only when it is exactly 64 hexadecimal characters, case-insensitive, with an
+  optional `sha256=` prefix; both sides are decoded from hex before the constant-time
+  comparison. Never compare signatures with `===`. A header that passes a character-count
+  check but is not hex (for example 64 multi-byte characters) is rejected with 401 — it
+  cannot reach `timingSafeEqual` with mismatched byte lengths and crash the request.
 - Replay protection: payloads older than `maxAgeSeconds` (default 300 s) or more than
   60 s in the future are rejected with 400. Adjust `maxAgeSeconds` based on your clock
   skew tolerance.

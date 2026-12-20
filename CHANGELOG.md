@@ -9,6 +9,44 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-27 — fix/horizon-signature-non-ascii (issue #49: non-ASCII signature header crashes verification instead of returning 401)
+
+#### Changes
+- **`src/horizonEventHandler.ts`** — `verifyHorizonSignature()` now accepts only a
+  64-character hexadecimal signature (case-insensitive) after stripping the optional
+  `sha256=` prefix, then compares decoded bytes
+  (`Buffer.from(value, "hex")`) with `crypto.timingSafeEqual`. Anything else returns
+  `false`, so a 64-character header of multi-byte characters — which passes the old
+  string-length check and made `timingSafeEqual` throw
+  `RangeError: Input buffers must have the same byte length`, rejecting the async
+  handler call — now answers 401. Decoding both sides as hex also makes an uppercase
+  encoding of the correct signature verify, where the previous string comparison
+  rejected it. Header names and the HMAC algorithm are unchanged.
+- **`tests/horizonEventHandler.test.ts`** — new tests pin the acceptance
+  deliberately: non-ASCII 64-character header (handler returns 401, not a
+  rejection; `verifyHorizonSignature` returns `false` without throwing),
+  uppercase hex of the correct signature (newly accepted, at both the helper and
+  handler level), 63- and 65-character signatures, empty string, 64 non-hex ASCII
+  characters, header given as an array (valid value accepted, non-ASCII value
+  rejected), and `sha256=` prefix at the handler level.
+- **`README.md`**, **`SECURITY.md`**, module header — state the 64-hex,
+  case-insensitive acceptance rule and that non-hex headers answer 401 rather
+  than crash.
+- **`docs/claims-audit.md`** — rows 86–88 added.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+npm run check:config-docs → all Config/Options properties documented ✓
+```
+
+Closes #49
+
 ### 2026-12-20 — fix/rate-limiter-config-validation (issue #36: validate limiter config and tier at creation instead of failing inside Lua)
 
 #### Changes
