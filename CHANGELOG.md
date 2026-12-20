@@ -9,49 +9,22 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-22 — feat/contract-cache-invalidate-prefix (issue #64: invalidateContract() and keyPrefix)
+### 2026-12-22 — fix/contract-cache-redis-timeout-leak (issue #63: clear timeout timer after every Redis call)
 
 #### Changes
-- **`src/contractCache.ts`**:
-  - `ContractCacheConfig.keyPrefix?: string` — optional namespace prefix for every Redis key
-    written by the cache (default `"soroban:"`, preserving the existing format
-    `soroban:<contractId>:<storageKey>`). Two caches with different prefixes can share one
-    Redis instance without their entries colliding. `get`, `set`, `delete`, and
-    `invalidateContract` all use the configured prefix.
-  - `encodeContractKey(key, keyPrefix?)` — added optional `keyPrefix` parameter (default
-    `"soroban:"`). The exported function's signature is unchanged for callers that pass
-    only the key.
-  - `escapeRedisGlob(str)` — new exported utility that escapes Redis glob characters
-    (`*`, `?`, `[`, `]`, `\`) so a `contractId` containing them is treated literally in
-    the SCAN MATCH pattern.
-  - `LRUCache.deleteByPrefix(prefix): number` — removes all entries whose key starts with
-    `prefix` and returns the count. Never refreshes recency, consistent with `delete()`.
-  - `ContractCache.invalidateContract(contractId, scanCount?): Promise<number>` — removes
-    all cached entries for a contract from both L1 (via `deleteByPrefix`) and Redis (via
-    SCAN/MATCH pages + UNLINK). Redis failures are tolerated — L1 is always cleared. Returns
-    the total entries removed (L1 + Redis; an entry in both tiers is counted twice).
-  - Pre-existing null-entry bug fixed: `getOrFetch()` now handles `fetch()` returning `null`
-    by returning `NotFoundResult` (and caching a not-found marker when `notFoundTtlSeconds > 0`)
-    instead of crashing with a TypeScript null-dereference.
-- **`src/index.ts`** — exports `escapeRedisGlob`.
-- **`tests/contractCache.test.ts`**:
-  - `MockRedis` updated with `scan` and `unlink` methods for unit tests.
-  - New `PaginatedScanMockRedis` that simulates multi-page SCAN cursors.
-  - New test blocks: `escapeRedisGlob`, `encodeContractKey — keyPrefix`,
-    `LRUCache — deleteByPrefix`, `ContractCache — keyPrefix isolation`,
-    `ContractCache — invalidateContract` (8 tests including multi-page cursors,
-    glob escaping, Redis failure tolerance, prefix isolation).
-- **`tests/integration/redis.test.ts`** — new `ContractCache — invalidateContract real Redis`
-  block: writes 1,000 keys for contract A and 10 for contract B; `invalidateContract` removes
-  all 1,000 A keys and leaves the 10 B keys untouched.
-- **`README.md`** — Contract State Cache section now documents `keyPrefix` and
-  `invalidateContract`, including the Redis Cluster limit.
-- **`docs/claims-audit.md`** — rows 78–84 added.
-
-#### Limits
-- `invalidateContract()` uses `SCAN` on a single Redis node and is not supported in Redis
-  Cluster deployments (documented in the README and the `keyPrefix` JSDoc).
-- No pub/sub invalidation between multiple in-process instances.
+- **`src/contractCache.ts`** — `_redisWithTimeout()` now keeps the timer handle and
+  calls `clearTimeout` in both the resolve and reject paths, so the pending
+  timer is always cancelled once the Redis call completes. Previously the method
+  used `Promise.race` with a bare `setTimeout` that was never cleared when Redis
+  answered first, leaving one live timer per Redis call for up to `redisTimeoutMs`
+  (200 ms default). Under load this produced many concurrent pending timers, and
+  short scripts stayed alive longer than necessary.
+- **`tests/contractCache.test.ts`** — new `ContractCache — Redis timeout timer cleanup`
+  describe block with three tests using `jest.useFakeTimers()`:
+  `jest.getTimerCount() === 0` after a successful Redis get, after a Redis error,
+  and after a timeout fires (`jest.advanceTimersByTime` triggers the 200 ms
+  timer, then the cache resolves via graceful degradation with zero pending
+  timers remaining).
 
 #### Verification
 ```
@@ -63,7 +36,7 @@ npm run check:readme-examples → all snippet(s) matched ✓
 npm run check:claims     → rows validated ✓
 ```
 
-Closes #64
+Closes #63
 
 ---
 
