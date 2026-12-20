@@ -426,8 +426,16 @@ Both options are set via the `HorizonIdempotencyStoreOptions` constructor argume
 ```typescript
 import { HorizonEventHandler, expressHorizonHandler } from 'soroban-ts-sdk';
 
+const secret = process.env['HORIZON_WEBHOOK_SECRET'];
+if (!secret) {
+  throw new Error(
+    'HORIZON_WEBHOOK_SECRET is not set. ' +
+    'Generate a random secret of at least 32 bytes and set it as an environment variable.'
+  );
+}
+
 const handler = HorizonEventHandler.create({
-  secret: process.env['HORIZON_WEBHOOK_SECRET'] ?? 'dev-secret',
+  secret,
   onEvent: async (event) => {
     if (event.type === 'payment') {
       console.log('processing payment:', event.id);

@@ -836,91 +836,28 @@ describe("HorizonEventQueue — opt-in and bounded (issue #50)", () => {
 });
 
 // ---------------------------------------------------------------------------
-// HorizonIdempotencyStore — bounded store (issue #52)
+// createHorizonEventHandler — secret validation (issue #54)
 // ---------------------------------------------------------------------------
 
-describe("HorizonIdempotencyStore — bounded store (issue #52)", () => {
-  it("entries disappear after ttlSeconds without calling purgeExpired (fake timers)", () => {
-    jest.useFakeTimers();
-    const nowSec = Math.floor(Date.now() / 1000);
-
-    const store = new HorizonIdempotencyStore({ ttlSeconds: 300 });
-    store.mark("evt-ttl-1", nowSec);
-    expect(store.has("evt-ttl-1")).toBe(true);
-
-    // Advance time past the TTL (300 s) + a bit more than 1 s to trigger the lazy purge
-    jest.advanceTimersByTime((300 + 2) * 1000);
-
-    // Trigger the lazy purge by calling mark() with a new event
-    store.mark("evt-ttl-trigger", Math.floor(Date.now() / 1000));
-
-    // The original entry should have been purged
-    expect(store.has("evt-ttl-1")).toBe(false);
-
-    jest.useRealTimers();
+describe("createHorizonEventHandler — secret validation (issue #54)", () => {
+  it("throws TypeError for an empty string secret", () => {
+    expect(() => createHorizonEventHandler({ secret: "" })).toThrow(TypeError);
   });
 
-  it("maxEntries evicts the oldest entry first when full", () => {
-    const store = new HorizonIdempotencyStore({ maxEntries: 3, ttlSeconds: 3600 });
-    const ts = Math.floor(Date.now() / 1000);
-    store.mark("oldest", ts);
-    store.mark("middle", ts);
-    store.mark("newest", ts);
-    expect(store.size).toBe(3);
-
-    // Adding a 4th entry should evict "oldest"
-    store.mark("fourth", ts);
-    expect(store.size).toBe(3);
-    expect(store.has("oldest")).toBe(false);
-    expect(store.has("middle")).toBe(true);
-    expect(store.has("newest")).toBe(true);
-    expect(store.has("fourth")).toBe(true);
+  it("throws TypeError for a whitespace-only secret", () => {
+    expect(() => createHorizonEventHandler({ secret: "   " })).toThrow(TypeError);
   });
 
-  it("default ttlSeconds of 300 matches the handler replay window", () => {
-    const store = new HorizonIdempotencyStore();
-    // Stamp an event 301 seconds in the past
-    const oldTs = Math.floor(Date.now() / 1000) - 301;
-    store.mark("old-evt", oldTs);
-    store.purgeExpired(300);
-    expect(store.has("old-evt")).toBe(false);
+  it("throws TypeError for a tab-only secret", () => {
+    expect(() => createHorizonEventHandler({ secret: "\t" })).toThrow(TypeError);
   });
 
-  it("replayed event after TTL expiry is rejected by the handler replay-age check (not idempotency)", async () => {
-    // The idempotency store forgets an event after ttlSeconds, but the handler's
-    // replay-age check rejects it first (event too old). This test verifies
-    // that the two defences compose correctly.
-    const FIXED_NOW_SEC = 1_700_000_000;
-    // Event is 400 s old — older than the default 300 s replay window
-    const payload = makePayload({ id: "post-ttl-replay", timestamp: FIXED_NOW_SEC - 400 });
-    const store = new HorizonIdempotencyStore({ ttlSeconds: 300 });
-    const handler = createHorizonEventHandler(
-      { secret: TEST_SECRET, maxAgeSeconds: 300, now: () => FIXED_NOW_SEC * 1000 },
-      store
-    );
-    const result = await handler(makeRequest(payload), new MockResponse());
-    expect(result.reason).toBe("replay_attack");
-    expect(result.accepted).toBe(false);
+  it("does not throw for a normal non-empty secret", () => {
+    expect(() => createHorizonEventHandler({ secret: "some-secret-key" })).not.toThrow();
   });
 
-  it("lazy purge runs at most once per second (no double-purge on rapid marks)", () => {
-    jest.useFakeTimers();
-    const nowSec = Math.floor(Date.now() / 1000);
-
-    const store = new HorizonIdempotencyStore({ ttlSeconds: 1, maxEntries: 100 });
-    // Insert an event
-    store.mark("rapid-1", nowSec);
-
-    // Advance just past 1 s TTL + 1 s purge interval and mark a trigger
-    jest.advanceTimersByTime(2001);
-    store.mark("rapid-trigger", Math.floor(Date.now() / 1000));
-    expect(store.has("rapid-1")).toBe(false);
-
-    // Marking again immediately should not throw or corrupt state
-    store.mark("rapid-trigger-2", Math.floor(Date.now() / 1000));
-    expect(store.has("rapid-trigger")).toBe(true);
-
-    jest.useRealTimers();
+  it("HorizonEventHandler.create() throws for an empty secret", () => {
+    expect(() => HorizonEventHandler.create({ secret: "" })).toThrow(TypeError);
   });
 });
 

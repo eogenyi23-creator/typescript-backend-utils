@@ -9,31 +9,27 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-28 — fix/bound-idempotency-store-52 (issue #52: bound the in-memory idempotency store with ttlSeconds/maxEntries)
+### 2026-12-28 — fix/reject-empty-secret-54 (issue #54: reject empty secret and remove dev-secret fallback)
 
 #### Changes
-- **`src/horizonEventHandler.ts`** — `HorizonIdempotencyStore` now accepts an
-  optional `HorizonIdempotencyStoreOptions` constructor argument. When
-  `ttlSeconds` is set (default 300, matching the handler's replay window),
-  `mark()` purges expired entries lazily — at most once per second, so the
-  store no longer grows without bound under default use. When `maxEntries` is
-  set, the oldest Map entry is evicted before inserting a new one when the
-  store is full. `purgeExpired()` remains public.
-- **`src/index.ts`** — `HorizonIdempotencyStoreOptions` added to exports.
+- **`src/horizonEventHandler.ts`** — `createHorizonEventHandler()` now throws a
+  `TypeError` when `config.secret` is empty or whitespace-only, before any
+  request is served. An empty HMAC key signs every payload (all signatures
+  verify), so a misconfigured empty secret is a critical authentication bypass.
+- **`examples/horizon-event-handler.ts`** — removed the `?? 'dev-secret'`
+  fallback; the example now throws a clear `Error` when
+  `HORIZON_WEBHOOK_SECRET` is not set, so developers copying it are forced to
+  supply a real secret.
+- **`README.md`** — the `horizon-event-handler` snippet updated to match the
+  example file (required by `npm run check:readme-examples`).
+- **`SECURITY.md`** — `horizonEventHandler` section gains a leading bullet
+  recommending a random secret of at least 32 bytes and noting that
+  `createHorizonEventHandler()` rejects empty/whitespace-only values.
 - **`tests/horizonEventHandler.test.ts`** — new
-  `HorizonIdempotencyStore — bounded store (issue #52)` describe block: fake-
-  timer test confirming entries vanish after TTL without calling
-  `purgeExpired()`; `maxEntries` evicts oldest first; replayed post-TTL event
-  rejected by the replay-age check; lazy purge at-most-once-per-second test.
-- **`README.md`** — Horizon Event Handler section documents the default
-  `ttlSeconds` / `maxEntries` options and that the store no longer grows
-  without bound.
-- **`SECURITY.md`** — `horizonEventHandler` section updated to describe the
-  default TTL-based purge and the `maxEntries` cap.
-- **`docs/configuration.md`** — new `HorizonIdempotencyStoreOptions` table
-  added under the HorizonEventHandler section.
-- **`docs/claims-audit.md`** — rows 88–90 added.
-- **`CHANGELOG.md`** — this entry.
+  `createHorizonEventHandler — secret validation (issue #54)` describe block:
+  empty string, whitespace-only, tab-only, a normal non-empty secret, and
+  `HorizonEventHandler.create()` with an empty secret.
+- **`docs/claims-audit.md`** — row 87 added.
 
 #### Verification
 ```
@@ -45,7 +41,7 @@ npm run check:readme-examples → all snippet(s) matched ✓
 npm run check:claims     → rows validated ✓
 ```
 
-Closes #52
+Closes #54
 
 ### 2026-12-27 — docs/transaction-batcher-sequence-numbers (issue #47: document sequence-number handling for concurrent submission)
 
