@@ -153,6 +153,40 @@ export interface RpcRateLimiterOptions {
    * Default: true (fail open — allow requests through when Redis is unreachable)
    */
   failOpen?: boolean;
+
+  /**
+   * Controls behaviour when no client IP can be resolved (req.ip and
+   * req.socket?.remoteAddress are both undefined/null, and trustProxy is false
+   * or X-Forwarded-For is absent).
+   *
+   * - `"unknown-bucket"` (default) — all unresolvable addresses are grouped
+   *   into a single shared bucket keyed `rl:<endpoint>:<tier>:unknown`. This
+   *   preserves the historical behaviour but means unrelated unidentified
+   *   callers share one rate-limit token pool. A warning is logged once per
+   *   process to make the fallback visible to operators.
+   *
+   * - `"reject"` — the middleware responds 429 immediately with a clear
+   *   message and does **not** consume any bucket tokens. No Redis call is
+   *   made. Use this when unresolvable addresses are unexpected in production
+   *   and you do not want one class of callers silently sharing a bucket.
+   *
+   * Default: `"unknown-bucket"`
+   */
+  onUnknownIdentifier?: "unknown-bucket" | "reject";
+}
+
+/**
+ * Tracks whether the unknown-identifier fallback warning has already been
+ * logged to avoid flooding logs. Reset between tests if needed.
+ */
+let _unknownIdentifierWarned = false;
+
+/**
+ * Resets the once-per-process unknown-identifier warning flag.
+ * Exported for use in tests only; do not call in production code.
+ */
+export function _resetUnknownIdentifierWarning(): void {
+  _unknownIdentifierWarned = false;
 }
 
 /**
@@ -161,14 +195,19 @@ export interface RpcRateLimiterOptions {
  * If `trustProxy` is true the leftmost (client-supplied) IP in
  * `X-Forwarded-For` is used, which is the de-facto standard set by trusted
  * reverse proxies. When false, the direct socket address is used.
+ *
+ * Returns `null` when no identifier can be resolved (no IP, no socket address,
+ * and X-Forwarded-For is absent or trustProxy is false).
  */
-function resolveIdentifier(req: RpcRequest, trustProxy: boolean): string {
+function resolveIdentifier(req: RpcRequest, trustProxy: boolean): string | null {
   if (trustProxy) {
     const forwarded = req.headers["x-forwarded-for"];
     const first = Array.isArray(forwarded) ? forwarded[0] : forwarded;
     if (first) return first.split(",")[0].trim();
   }
-  return req.ip ?? req.socket?.remoteAddress ?? "unknown";
+  const direct = req.ip ?? req.socket?.remoteAddress;
+  if (direct !== undefined && direct !== null) return direct;
+  return null;
 }
 
 /**
@@ -221,9 +260,37 @@ export function createRpcRateLimiter(
   const resolvedConfig: RpcRateLimiterConfig = { ...baseConfig, ...config };
   const trustProxy = options.trustProxy ?? false;
   const failOpen = options.failOpen ?? true;
+  const onUnknownIdentifier = options.onUnknownIdentifier ?? "unknown-bucket";
 
   return async (req: RpcRequest, res: RpcResponse, next: NextFunction): Promise<void> => {
-    const identifier = resolveIdentifier(req, trustProxy);
+    const resolved = resolveIdentifier(req, trustProxy);
+
+    // Handle unresolvable identifiers
+    let identifier: string;
+    if (resolved === null) {
+      if (onUnknownIdentifier === "reject") {
+        res.status(429).end(
+          JSON.stringify({
+            error: "Too Many Requests",
+            retryAfter: 0,
+            message: `Rate limit: client address could not be determined for ${endpoint}. Configure a trusted proxy or ensure the request carries a source address.`,
+          })
+        );
+        return;
+      }
+      // "unknown-bucket" — warn once per process, then fall through
+      if (!_unknownIdentifierWarned) {
+        _unknownIdentifierWarned = true;
+        console.warn(
+          `[RpcRateLimiter:${endpoint}] Client IP could not be resolved; all such requests share the "unknown" bucket. ` +
+          `Set onUnknownIdentifier: "reject" to respond 429 instead, or ensure a trusted proxy sets the source address.`
+        );
+      }
+      identifier = "unknown";
+    } else {
+      identifier = resolved;
+    }
+
     const bucketKey = `rl:${endpoint}:${tier}:${identifier}`;
 
     try {
