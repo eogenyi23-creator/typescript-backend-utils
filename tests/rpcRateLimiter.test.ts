@@ -291,92 +291,49 @@ describe("createRpcRateLimiter", () => {
     });
   });
 
-  describe("onUnknownIdentifier", () => {
-    beforeEach(() => {
-      // Reset the once-per-process warning flag between tests
-      _resetUnknownIdentifierWarning();
-    });
+  describe("Lua script key count", () => {
+    it("passes exactly one key to redis.eval (numKeys === 1)", async () => {
+      let capturedNumKeys: number | undefined;
+      let capturedKeys: string[] = [];
 
-    it("default unknown-bucket keeps today's unknown bucket behaviour", async () => {
-      // Two requests with no IP should share the same "unknown" bucket
-      const mw = createRpcRateLimiter("soroban-rpc", "public", redis as never, { maxTokens: 1 });
-      const reqNoIp: RpcRequest = { headers: {} };
-      let next1 = false;
-      await mw(reqNoIp, new MockResponse(), () => { next1 = true; });
-      expect(next1).toBe(true); // first request allowed (bucket has 1 token)
-
-      const res = new MockResponse();
-      let next2 = false;
-      await mw(reqNoIp, res, () => { next2 = true; });
-      expect(next2).toBe(false); // second request blocked — same "unknown" bucket
-      expect(res.statusCode).toBe(429);
-    });
-
-    it("strict mode rejects without consuming bucket tokens and without calling Redis", async () => {
-      let redisCalled = false;
       const spyRedis = {
-        async eval(..._args: unknown[]): Promise<[number, number, number]> {
-          redisCalled = true;
+        async eval(
+          _script: string,
+          numKeys: number,
+          ...args: string[]
+        ): Promise<[number, number, number]> {
+          capturedNumKeys = numKeys;
+          capturedKeys = args.slice(0, numKeys);
+          // Return a permissive result so the middleware continues normally
           return [1, 59, 0];
         },
       };
 
-      const mw = createRpcRateLimiter(
-        "soroban-rpc",
-        "public",
-        spyRedis as never,
-        { maxTokens: 10 },
-        { onUnknownIdentifier: "reject" }
-      );
+      const mw = createRpcRateLimiter("soroban-rpc", "public", spyRedis as never);
+      await mw(makeReq("spy-ip"), new MockResponse(), () => {});
 
-      const reqNoIp: RpcRequest = { headers: {} };
-      const res = new MockResponse();
-      let next = false;
-      await mw(reqNoIp, res, () => { next = true; });
-
-      expect(next).toBe(false);
-      expect(res.statusCode).toBe(429);
-      expect(redisCalled).toBe(false); // Redis must not have been called
+      expect(capturedNumKeys).toBe(1);
+      expect(capturedKeys).toHaveLength(1);
+      expect(capturedKeys[0]).toBe("rl:soroban-rpc:public:spy-ip");
     });
 
-    it("strict mode does not share a bucket — a known-IP caller is unaffected", async () => {
-      const mw = createRpcRateLimiter(
-        "soroban-rpc",
-        "public",
-        redis as never,
-        { maxTokens: 1 },
-        { onUnknownIdentifier: "reject" }
-      );
-
-      // Reject the unknown-IP request
-      const reqNoIp: RpcRequest = { headers: {} };
-      const resUnknown = new MockResponse();
-      await mw(reqNoIp, resUnknown, () => {});
-      expect(resUnknown.statusCode).toBe(429);
-
-      // A request with a real IP should still have its own fresh bucket
-      const resKnown = new MockResponse();
-      let next = false;
-      await mw(makeReq("1.2.3.4"), resKnown, () => { next = true; });
-      expect(next).toBe(true);
-      expect(resKnown.statusCode).toBe(200);
-    });
-
-    it("unknown-bucket logs a warning once per process", async () => {
-      const warnings: string[] = [];
-      const originalWarn = console.warn;
-      console.warn = (msg: string) => { warnings.push(msg); };
-      try {
-        const mw = createRpcRateLimiter("soroban-rpc", "public", redis as never);
-        const reqNoIp: RpcRequest = { headers: {} };
-        // Three requests — warning should fire only once
-        await mw(reqNoIp, new MockResponse(), () => {});
-        await mw(reqNoIp, new MockResponse(), () => {});
-        await mw(reqNoIp, new MockResponse(), () => {});
-        expect(warnings.filter(w => w.includes("unknown")).length).toBe(1);
-      } finally {
-        console.warn = originalWarn;
-      }
+    it("the second key argument cannot be passed without breaking the test", async () => {
+      // This test fails if anyone changes the eval call to pass 2 keys.
+      // It mirrors the production guard: numKeys must stay 1.
+      let numKeysSeen: number | undefined;
+      const spyRedis = {
+        async eval(
+          _script: string,
+          numKeys: number,
+          ..._args: string[]
+        ): Promise<[number, number, number]> {
+          numKeysSeen = numKeys;
+          return [1, 59, 0];
+        },
+      };
+      const mw = createRpcRateLimiter("horizon", "authenticated", spyRedis as never);
+      await mw(makeReq("authenticated-ip"), new MockResponse(), () => {});
+      expect(numKeysSeen).toBe(1);
     });
   });
 

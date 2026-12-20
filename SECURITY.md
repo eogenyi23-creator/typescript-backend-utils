@@ -42,8 +42,11 @@ This library has not undergone a formal security audit. It is not formally verif
 
 ### `rpcRateLimiter`
 
-- The Lua token bucket script is atomic within a single Redis instance. In a Redis
-  Cluster, ensure bucket keys hash to the same slot (see SECURITY note in
+- The Lua token bucket script touches exactly one key per call (`KEYS[1]`), so
+  each bucket lives on exactly one Redis node. In a Redis Cluster, a single-key
+  script routes to the node that owns that slot — no hash-tags or cross-slot
+  coordination are needed. Redis Cluster behaviour is untested; only
+  single-instance Redis is covered by the CI integration tests (see
   [`docs/claims-audit.md`](docs/claims-audit.md) claim #46).
 - By default the limiter fails open on Redis errors — requests pass through rather
   than being blocked. Set `failOpen: false` in `RpcRateLimiterOptions` to respond

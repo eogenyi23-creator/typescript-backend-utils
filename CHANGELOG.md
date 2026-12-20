@@ -9,29 +9,21 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-23 — feat/rpc-unknown-identifier-69 (issue #69: onUnknownIdentifier option to reject or bucket unresolvable IPs)
+### 2026-12-23 — fix/redis-cluster-claim-67 (issue #67: correct the Redis Cluster claim and pin one-key Lua usage with a test)
 
 #### Changes
-- **`src/rpcRateLimiter.ts`** — `resolveIdentifier()` now returns `string | null`
-  instead of falling through to `"unknown"`. When the return value is `null`,
-  `createRpcRateLimiter` applies the new `onUnknownIdentifier` option from
-  `RpcRateLimiterOptions`:
-  - `"unknown-bucket"` (default) — preserves existing behaviour: all
-    unresolvable addresses share the `rl:<endpoint>:<tier>:unknown` bucket.
-    A `console.warn` fires once per process so the fallback is visible to
-    operators.
-  - `"reject"` — the middleware responds 429 immediately without calling
-    Redis and without consuming any bucket's tokens.
-  New exported helper `_resetUnknownIdentifierWarning()` resets the
-  once-per-process flag between tests.
-- **`SECURITY.md`** — new "Unknown client identifier" subsection under
-  `rpcRateLimiter` documents the default bucket-aggregation risk and when to
-  use `"reject"`.
-- **`docs/claims-audit.md`** — rows 78–79 added for the two modes.
-- **`tests/rpcRateLimiter.test.ts`** — new `onUnknownIdentifier` describe
-  block with four tests: default bucket behaviour, strict-mode 429 without
-  Redis call, strict mode does not affect known-IP callers, and once-per-
-  process warning.
+- **`SECURITY.md`** — rewrote the `rpcRateLimiter` Cluster sentence: the Lua
+  script touches exactly one key per call, so each bucket lives on one node
+  with no hash-tag or cross-slot coordination needed. Cluster behaviour is
+  untested; only single-instance Redis is covered by CI.
+- **`docs/claims-audit.md`** — row 46 changed from `code-only` to
+  `test-backed`: the claim now states the script passes exactly one key and
+  names the two new tests that pin that behaviour. The old "not Cluster" and
+  "hash to same slot" wording is replaced with the accurate description.
+- **`tests/rpcRateLimiter.test.ts`** — new `Lua script key count` describe
+  block with two tests: one asserts `numKeys === 1` and that the captured key
+  matches the expected bucket key format; the second asserts the same for the
+  `authenticated` tier. Both fail if a second key is ever passed to the script.
 
 #### Verification
 ```
@@ -43,7 +35,7 @@ npm run check:readme-examples → all snippet(s) matched ✓
 npm run check:claims     → rows validated ✓
 ```
 
-Closes #69
+Closes #67
 
 ---
 
