@@ -9,6 +9,27 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-27 — docs/transaction-batcher-sequence-numbers (issue #47: document sequence-number handling for concurrent submission)
+
+#### Changes
+- **`docs/sequence-numbers.md`** (new) — explains why concurrent submission from one source account fails with `txBadSeq`, and documents the two practical strategies: `maxConcurrency: 1` and channel accounts. Links to Stellar developer documentation.
+- **`examples/transaction-batcher-channel-accounts.ts`** (new) — stand-in build/submit example distributing tasks across a list of channel accounts; type-checks under `npm run check:examples`.
+- **`README.md`** — Transaction Batcher section now links to the new doc and example, warns inside the batcher snippet about concurrent tasks sharing a source account, and lists both new files in the repository-structure tree.
+- **`SECURITY.md`** — `transactionBatcher` section now names the two strategies instead of the vague "implement appropriate sequence number management" placeholder.
+- **`docs/claims-audit.md`** — row 86 records the sequence-number statement as `not verified` in-repo (it rests on Stellar's documented transaction-validity rules, not on code or tests here).
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #47
+
 ### 2026-12-20 — fix/rate-limiter-config-validation (issue #36: validate limiter config and tier at creation instead of failing inside Lua)
 
 #### Changes
