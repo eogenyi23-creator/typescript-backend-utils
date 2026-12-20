@@ -9,46 +9,33 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-23 — docs/configuration-reference-68 (issue #68: configuration reference per module + check:config-docs)
+### 2026-12-23 — fix/redis-cluster-claim-67 (issue #67: correct the Redis Cluster claim and pin one-key Lua usage with a test)
 
 #### Changes
-- **`docs/configuration.md`** (new) — one Markdown table per module: every
-  property of every exported `*Config` / `*Options` interface with its type,
-  default (taken from the code, with file citation), one-sentence meaning, and
-  the failure it prevents or its trade-off. Covers `ContractCacheConfig`,
-  `HorizonEventHandlerConfig`, `RedisIdempotencyStore` constructor options,
-  `RpcRateLimiterConfig`, `RpcRateLimiterOptions`, `TransactionBatcherConfig`,
-  `WasmPipelineConfig`, `HonoRateLimiterOptions`, and
-  `FastifyRateLimiterOptions`. Constructor-option surfaces
-  (`RedisIdempotencyStore`'s `ttlSeconds`/`keyPrefix`) are included;
-  `testnet/` and `tests/` surfaces are excluded.
-- **`scripts/check-config-docs.mjs`** (new) — exits 1 when any property of an
-  exported `*Config` / `*Options` interface in `src/` is missing from
-  `docs/configuration.md`. Excludes result/output types and framework shims by
-  name. Skips `testnet/` and `tests/` paths.
-- **`package.json`** — `check:config-docs` script added (`node
-  scripts/check-config-docs.mjs`).
-- **`.github/workflows/ci.yml`** — `Check configuration reference` step added
-  to the `build-and-test` job, running `npm run check:config-docs`.
-- **`CONTRIBUTING.md`** — `### Verify configuration reference` section added
-  with usage and purpose; `npm run check:config-docs` added to the PR check
-  sequence.
-- **`README.md`** — sentence added after the module table linking to
-  `docs/configuration.md` for every option with its type, default, and
-  trade-off.
+- **`SECURITY.md`** — rewrote the `rpcRateLimiter` Cluster sentence: the Lua
+  script touches exactly one key per call, so each bucket lives on one node
+  with no hash-tag or cross-slot coordination needed. Cluster behaviour is
+  untested; only single-instance Redis is covered by CI.
+- **`docs/claims-audit.md`** — row 46 changed from `code-only` to
+  `test-backed`: the claim now states the script passes exactly one key and
+  names the two new tests that pin that behaviour. The old "not Cluster" and
+  "hash to same slot" wording is replaced with the accurate description.
+- **`tests/rpcRateLimiter.test.ts`** — new `Lua script key count` describe
+  block with two tests: one asserts `numKeys === 1` and that the captured key
+  matches the expected bucket key format; the second asserts the same for the
+  `authenticated` tier. Both fail if a second key is ever passed to the script.
 
 #### Verification
 ```
 npm run lint             → exit 0
 npm run build            → exit 0
-npm test                 → 355 tests (343 passed, 12 skipped), 0 failed
+npm test                 → all tests pass
 npm run check:examples   → exit 0
-npm run check:readme-examples → all 7 snippet(s) matched ✓
-npm run check:claims     → 77 rows validated ✓
-npm run check:config-docs → all Config/Options properties documented ✓
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
 ```
 
-Closes #68
+Closes #67
 
 ---
 

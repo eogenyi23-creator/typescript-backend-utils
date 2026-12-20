@@ -15,7 +15,8 @@
  * Features:
  * - Token bucket with lazy replenishment (atomic Lua script in Redis)
  * - Two built-in tiers: 'public' (60 req/min) and 'authenticated' (300 req/min)
- * - Custom tier support for any endpoint
+ * - Custom tier support: pass any non-empty, header/key-safe tier name and a full
+ *   RpcRateLimiterConfig; the tier gets its own isolated Redis bucket
  * - Fails open on Redis outages to prevent crashes (configurable via failOpen)
  * - onError hook for observability on Redis failures
  * - check(identifier) for non-Express callers (job queues, gRPC, WebSocket)
@@ -46,6 +47,10 @@ export interface RateLimitResult {
  *
  * 'public'        — unauthenticated callers (e.g. wallet connection)
  * 'authenticated' — signed-in users (e.g. transaction submission)
+ *
+ * Custom tier names (any non-empty, header/key-safe string) are also accepted by
+ * `createRpcRateLimiter` and `RpcRateLimiter.create`. A custom tier must supply a
+ * full `RpcRateLimiterConfig` via the `config` parameter.
  */
 const TIER_CONFIGS: Record<"public" | "authenticated", RpcRateLimiterConfig> = {
   public: {
@@ -59,6 +64,34 @@ const TIER_CONFIGS: Record<"public" | "authenticated", RpcRateLimiterConfig> = {
     refillRate: 5.0, // 5 tokens/sec
   },
 };
+
+/**
+ * Characters that are safe in HTTP header values and Redis key segments.
+ * Rejects control characters (0x00–0x1F, 0x7F) and characters with special
+ * meaning in HTTP headers or Redis key patterns (`\r`, `\n`, space, `:`, `*`).
+ */
+const SAFE_TIER_RE = /^[a-zA-Z0-9_\-./]+$/;
+
+/**
+ * Validates a tier name. Built-in tiers are always valid.
+ * Custom tiers must be non-empty strings whose characters are safe for use in
+ * HTTP header values and Redis key segments (letters, digits, `_`, `-`, `.`, `/`).
+ *
+ * Throws `TypeError` on invalid input.
+ */
+export function validateTierName(tier: string): void {
+  if (typeof tier !== "string" || tier.length === 0) {
+    throw new TypeError(
+      `RpcRateLimiter: tier must be a non-empty string, got ${JSON.stringify(tier)}`
+    );
+  }
+  if (!SAFE_TIER_RE.test(tier)) {
+    throw new TypeError(
+      `RpcRateLimiter: tier name "${tier}" contains characters that are not safe for use ` +
+      `in HTTP headers or Redis keys. Use only letters, digits, "_", "-", ".", or "/".`
+    );
+  }
+}
 
 /**
  * Lua script for atomic token bucket check-and-consume.
@@ -153,6 +186,40 @@ export interface RpcRateLimiterOptions {
    * Default: true (fail open — allow requests through when Redis is unreachable)
    */
   failOpen?: boolean;
+
+  /**
+   * Controls behaviour when no client IP can be resolved (req.ip and
+   * req.socket?.remoteAddress are both undefined/null, and trustProxy is false
+   * or X-Forwarded-For is absent).
+   *
+   * - `"unknown-bucket"` (default) — all unresolvable addresses are grouped
+   *   into a single shared bucket keyed `rl:<endpoint>:<tier>:unknown`. This
+   *   preserves the historical behaviour but means unrelated unidentified
+   *   callers share one rate-limit token pool. A warning is logged once per
+   *   process to make the fallback visible to operators.
+   *
+   * - `"reject"` — the middleware responds 429 immediately with a clear
+   *   message and does **not** consume any bucket tokens. No Redis call is
+   *   made. Use this when unresolvable addresses are unexpected in production
+   *   and you do not want one class of callers silently sharing a bucket.
+   *
+   * Default: `"unknown-bucket"`
+   */
+  onUnknownIdentifier?: "unknown-bucket" | "reject";
+}
+
+/**
+ * Tracks whether the unknown-identifier fallback warning has already been
+ * logged to avoid flooding logs. Reset between tests if needed.
+ */
+let _unknownIdentifierWarned = false;
+
+/**
+ * Resets the once-per-process unknown-identifier warning flag.
+ * Exported for use in tests only; do not call in production code.
+ */
+export function _resetUnknownIdentifierWarning(): void {
+  _unknownIdentifierWarned = false;
 }
 
 /**
@@ -161,14 +228,19 @@ export interface RpcRateLimiterOptions {
  * If `trustProxy` is true the leftmost (client-supplied) IP in
  * `X-Forwarded-For` is used, which is the de-facto standard set by trusted
  * reverse proxies. When false, the direct socket address is used.
+ *
+ * Returns `null` when no identifier can be resolved (no IP, no socket address,
+ * and X-Forwarded-For is absent or trustProxy is false).
  */
-function resolveIdentifier(req: RpcRequest, trustProxy: boolean): string {
+function resolveIdentifier(req: RpcRequest, trustProxy: boolean): string | null {
   if (trustProxy) {
     const forwarded = req.headers["x-forwarded-for"];
     const first = Array.isArray(forwarded) ? forwarded[0] : forwarded;
     if (first) return first.split(",")[0].trim();
   }
-  return req.ip ?? req.socket?.remoteAddress ?? "unknown";
+  const direct = req.ip ?? req.socket?.remoteAddress;
+  if (direct !== undefined && direct !== null) return direct;
+  return null;
 }
 
 /**
@@ -205,25 +277,66 @@ async function runTokenBucket(
  * Creates an RPC rate limiter for the given tier and endpoint name.
  *
  * @param endpoint  - Logical name for the endpoint (e.g. 'soroban-rpc', 'horizon')
- * @param tier      - 'public' or 'authenticated' (or supply a custom config)
+ * @param tier      - 'public', 'authenticated', or a custom tier name. Custom tiers
+ *                    require a full `config` override with `maxTokens`, `refillRate`,
+ *                    and `windowSeconds`.
  * @param redis     - ioredis client instance
- * @param config    - Optional custom rate limit config (overrides tier defaults)
+ * @param config    - Optional custom rate limit config (overrides tier defaults).
+ *                    Required when `tier` is not 'public' or 'authenticated'.
  * @param options   - Additional options (e.g. trustProxy, onError, failOpen)
  */
 export function createRpcRateLimiter(
   endpoint: string,
-  tier: "public" | "authenticated",
+  tier: string,
   redis: Redis,
   config?: Partial<RpcRateLimiterConfig>,
   options: RpcRateLimiterOptions = {}
 ): (req: RpcRequest, res: RpcResponse, next: NextFunction) => Promise<void> {
-  const baseConfig = TIER_CONFIGS[tier];
+  validateTierName(tier);
+
+  const builtIn = (TIER_CONFIGS as Record<string, RpcRateLimiterConfig | undefined>)[tier];
+  if (!builtIn && (!config || config.maxTokens === undefined || config.refillRate === undefined || config.windowSeconds === undefined)) {
+    throw new TypeError(
+      `RpcRateLimiter: tier "${tier}" is not a built-in tier ('public' or 'authenticated'). ` +
+      `Supply a full config override with maxTokens, refillRate, and windowSeconds.`
+    );
+  }
+
+  const baseConfig: RpcRateLimiterConfig = builtIn ?? (config as RpcRateLimiterConfig);
   const resolvedConfig: RpcRateLimiterConfig = { ...baseConfig, ...config };
   const trustProxy = options.trustProxy ?? false;
   const failOpen = options.failOpen ?? true;
+  const onUnknownIdentifier = options.onUnknownIdentifier ?? "unknown-bucket";
 
   return async (req: RpcRequest, res: RpcResponse, next: NextFunction): Promise<void> => {
-    const identifier = resolveIdentifier(req, trustProxy);
+    const resolved = resolveIdentifier(req, trustProxy);
+
+    // Handle unresolvable identifiers
+    let identifier: string;
+    if (resolved === null) {
+      if (onUnknownIdentifier === "reject") {
+        res.status(429).end(
+          JSON.stringify({
+            error: "Too Many Requests",
+            retryAfter: 0,
+            message: `Rate limit: client address could not be determined for ${endpoint}. Configure a trusted proxy or ensure the request carries a source address.`,
+          })
+        );
+        return;
+      }
+      // "unknown-bucket" — warn once per process, then fall through
+      if (!_unknownIdentifierWarned) {
+        _unknownIdentifierWarned = true;
+        console.warn(
+          `[RpcRateLimiter:${endpoint}] Client IP could not be resolved; all such requests share the "unknown" bucket. ` +
+          `Set onUnknownIdentifier: "reject" to respond 429 instead, or ensure a trusted proxy sets the source address.`
+        );
+      }
+      identifier = "unknown";
+    } else {
+      identifier = resolved;
+    }
+
     const bucketKey = `rl:${endpoint}:${tier}:${identifier}`;
 
     try {
@@ -294,7 +407,7 @@ export function createRpcRateLimiter(
  */
 export class RpcRateLimiter {
   private readonly endpoint: string;
-  private readonly tier: "public" | "authenticated";
+  private readonly tier: string;
   private readonly redis: Redis;
   private readonly resolvedConfig: RpcRateLimiterConfig;
   private readonly handler: ReturnType<typeof createRpcRateLimiter>;
@@ -302,7 +415,7 @@ export class RpcRateLimiter {
 
   private constructor(
     endpoint: string,
-    tier: "public" | "authenticated",
+    tier: string,
     redis: Redis,
     resolvedConfig: RpcRateLimiterConfig,
     options: RpcRateLimiterOptions,
@@ -319,14 +432,16 @@ export class RpcRateLimiter {
   static create(
     endpoint: string,
     redis: Redis,
-    tier: "public" | "authenticated" = "public",
+    tier: string = "public",
     config?: Partial<RpcRateLimiterConfig>,
     options?: RpcRateLimiterOptions
   ): RpcRateLimiter {
-    const baseConfig = TIER_CONFIGS[tier];
-    const resolvedConfig: RpcRateLimiterConfig = { ...baseConfig, ...config };
     const opts = options ?? {};
     const handler = createRpcRateLimiter(endpoint, tier, redis, config, opts);
+    // resolvedConfig for check() — mirrors the logic in createRpcRateLimiter
+    const builtIn = (TIER_CONFIGS as Record<string, RpcRateLimiterConfig | undefined>)[tier];
+    const baseConfig: RpcRateLimiterConfig = builtIn ?? (config as RpcRateLimiterConfig);
+    const resolvedConfig: RpcRateLimiterConfig = { ...baseConfig, ...config };
     return new RpcRateLimiter(endpoint, tier, redis, resolvedConfig, opts, handler);
   }
 
