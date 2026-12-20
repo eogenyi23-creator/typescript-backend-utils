@@ -2,7 +2,7 @@
  * Tests for the Stellar RPC / Horizon rate limiter middleware.
  */
 
-import { createRpcRateLimiter, RpcRateLimiter, RpcRequest, RpcResponse, _resetUnknownIdentifierWarning, validateTierName } from "../src/rpcRateLimiter.js";
+import { createRpcRateLimiter, RpcRateLimiter, RpcRequest, RpcResponse, _resetUnknownIdentifierWarning, validateTierName, computeBucketTtlSeconds, type RpcRateLimiterConfig } from "../src/rpcRateLimiter.js";
 
 // ---------------------------------------------------------------------------
 // Mock Redis
@@ -288,6 +288,85 @@ describe("createRpcRateLimiter", () => {
       await mw(req, res, () => { next = true; });
       expect(next).toBe(false);
       expect(res.statusCode).toBe(429);
+    });
+  });
+
+  describe("bucket key TTL", () => {
+    interface CapturedEval {
+      key: string;
+      maxTokens: string;
+      refillRate: string;
+      ttl: string;
+    }
+
+    async function captureEvalArgs(
+      endpoint: string,
+      tier: string,
+      config?: Partial<RpcRateLimiterConfig>
+    ): Promise<CapturedEval> {
+      const captured: CapturedEval[] = [];
+      const spyRedis = {
+        async eval(
+          _script: string,
+          _numKeys: number,
+          key: string,
+          maxTokens: string,
+          refillRate: string,
+          _nowMs: string,
+          ttl: string
+        ): Promise<[number, number, number]> {
+          captured.push({ key, maxTokens, refillRate, ttl });
+          return [1, 59, 0];
+        },
+      };
+      const mw = createRpcRateLimiter(endpoint, tier, spyRedis as never, config);
+      await mw(makeReq("ttl-ip"), new MockResponse(), () => {});
+      expect(captured).toHaveLength(1);
+      return captured[0];
+    }
+
+    it("sends the full refill time (not windowSeconds * 2) as the TTL argument for a slow refill config", async () => {
+      // maxTokens 100 at 0.01 tokens/s takes 10,000 s to refill; window is 60 s.
+      const args = await captureEvalArgs("ttl-slow", "public", {
+        maxTokens: 100,
+        refillRate: 0.01,
+        windowSeconds: 60,
+      });
+      expect(args.ttl).toBe("10000");
+      expect(args.maxTokens).toBe("100");
+      expect(args.refillRate).toBe("0.01");
+      // Not the old doubled-window value (120) nor the bare window (60).
+      expect(Number(args.ttl)).toBeGreaterThan(120);
+    });
+
+    it("uses windowSeconds as the TTL when the bucket refills faster than the window", async () => {
+      // ceil(100 / 100) = 1 s < windowSeconds 60 → TTL is the window itself.
+      const args = await captureEvalArgs("ttl-fast", "public", {
+        maxTokens: 100,
+        refillRate: 100,
+        windowSeconds: 60,
+      });
+      expect(args.ttl).toBe("60");
+    });
+
+    it("sends a TTL of windowSeconds for the default public tier config", async () => {
+      // Defaults: maxTokens 60, refillRate 1 → ceil(60 / 1) = 60 = windowSeconds.
+      const args = await captureEvalArgs("ttl-defaults", "public");
+      expect(args.ttl).toBe("60");
+    });
+
+    it("sends a TTL of windowSeconds for the default authenticated tier config", async () => {
+      // Defaults: maxTokens 300, refillRate 5 → ceil(300 / 5) = 60 = windowSeconds.
+      const args = await captureEvalArgs("ttl-defaults-auth", "authenticated");
+      expect(args.ttl).toBe("60");
+    });
+
+    it("computeBucketTtlSeconds returns max(windowSeconds, ceil(maxTokens / refillRate))", () => {
+      expect(computeBucketTtlSeconds({ maxTokens: 100, refillRate: 0.01, windowSeconds: 60 })).toBe(10000);
+      expect(computeBucketTtlSeconds({ maxTokens: 100, refillRate: 100, windowSeconds: 60 })).toBe(60);
+      expect(computeBucketTtlSeconds({ maxTokens: 60, refillRate: 1, windowSeconds: 60 })).toBe(60);
+      // Fractional refill times round up to a whole second.
+      expect(computeBucketTtlSeconds({ maxTokens: 10, refillRate: 4, windowSeconds: 2 })).toBe(3);
     });
   });
 

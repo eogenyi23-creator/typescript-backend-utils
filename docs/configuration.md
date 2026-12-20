@@ -71,8 +71,8 @@ Pass these as the `config` argument to override a tier's defaults or to supply t
 | Option | Type | Default (public tier) | Meaning | Failure prevented / trade-off |
 |---|---|---|---|---|
 | `maxTokens` | `number` | `60` (public) / `300` (authenticated) | Bucket capacity: maximum requests allowed per window. | Caps burst traffic; too low throttles legitimate bursts, too high defeats rate limiting. |
-| `windowSeconds` | `number` | `60` | Window duration in seconds for the TTL of the Redis bucket key. | The key expires after `windowSeconds * 2` seconds of inactivity. |
-| `refillRate` | `number` | `1.0` (public) / `5.0` (authenticated) | Tokens added per second (lazy replenishment in the Lua script). | Controls steady-state throughput; `maxTokens / refillRate` gives the full refill time in seconds. |
+| `windowSeconds` | `number` | `60` | Window duration in seconds, reported in the `X-RateLimit-Window` header and used as the lower bound for the Redis bucket key TTL. Not part of the token-bucket maths. | The key expires after `max(windowSeconds, ceil(maxTokens / refillRate))` seconds of inactivity, so a drained bucket is never reset to full early by key expiry. |
+| `refillRate` | `number` | `1.0` (public) / `5.0` (authenticated) | Tokens added per second (lazy replenishment in the Lua script). | Controls steady-state throughput; `maxTokens / refillRate` gives the full refill time in seconds, which is also what sizes the bucket key TTL (`ceil(maxTokens / refillRate)`, never below `windowSeconds`). |
 
 ### `RpcRateLimiterOptions` fields
 

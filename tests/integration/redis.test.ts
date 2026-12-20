@@ -160,6 +160,25 @@ maybeDescribe("rpcRateLimiter — real Redis", () => {
     expect(res.statusCode).toBe(429);
   });
 
+  it("sets the bucket key TTL to at least the time needed to refill completely", async () => {
+    const endpoint = uniqueEndpoint();
+    const config = { maxTokens: 100, refillRate: 0.01, windowSeconds: 60 };
+    const mw = createRpcRateLimiter(endpoint, "public", redis, config);
+
+    const ip = "192.0.2.77";
+    // Drain the bucket so the key exists with tokens < maxTokens.
+    for (let i = 0; i < 100; i++) {
+      await mw(makeReq(ip), new MockResponse(), () => {});
+    }
+
+    // ceil(maxTokens / refillRate) = 10,000 s; windowSeconds is only 60 s.
+    const timeToFullSeconds = Math.ceil(config.maxTokens / config.refillRate);
+    const ttl = await redis.ttl(`rl:${endpoint}:public:${ip}`);
+    expect(ttl).toBeGreaterThanOrEqual(timeToFullSeconds);
+    // Sanity upper bound: the TTL is the computed value, not doubled or unbounded.
+    expect(ttl).toBeLessThanOrEqual(timeToFullSeconds + 5);
+  });
+
   it("fails open when Redis is unreachable", async () => {
     // Use a dead client — never touches the shared redis client.
     const deadRedis = makeDeadRedis();
