@@ -2,7 +2,7 @@
  * Tests for the Stellar RPC / Horizon rate limiter middleware.
  */
 
-import { createRpcRateLimiter, RpcRateLimiter, RpcRequest, RpcResponse, _resetUnknownIdentifierWarning, validateTierName, computeBucketTtlSeconds, type RpcRateLimiterConfig } from "../src/rpcRateLimiter.js";
+import { createRpcRateLimiter, RpcRateLimiter, RpcRequest, RpcResponse, _resetUnknownIdentifierWarning, _resetTrustProxyWarning, validateTierName, computeBucketTtlSeconds, type RpcRateLimiterConfig } from "../src/rpcRateLimiter.js";
 
 // ---------------------------------------------------------------------------
 // Mock Redis
@@ -105,6 +105,26 @@ describe("createRpcRateLimiter", () => {
       await mw(makeReq("10.0.0.2"), res, () => {});
       expect(res.statusCode).toBe(429);
       expect(typeof res.headers["X-RateLimit-Retry-After"]).toBe("number");
+    });
+
+    it("sets the standard Retry-After header on 429 with the same value as X-RateLimit-Retry-After", async () => {
+      const mw = createRpcRateLimiter("soroban-rpc", "public", redis as never);
+      for (let i = 0; i < 60; i++) await mw(makeReq("10.0.0.21"), new MockResponse(), () => {});
+      const res = new MockResponse();
+      await mw(makeReq("10.0.0.21"), res, () => {});
+      expect(res.statusCode).toBe(429);
+      expect(res.headers["Retry-After"]).toBe(res.headers["X-RateLimit-Retry-After"]);
+      expect(typeof res.headers["Retry-After"]).toBe("number");
+      expect((res.headers["Retry-After"] as number)).toBeGreaterThan(0);
+    });
+
+    it("sets neither Retry-After nor X-RateLimit-Retry-After on an allowed request", async () => {
+      const mw = createRpcRateLimiter("soroban-rpc", "public", redis as never);
+      const res = new MockResponse();
+      await mw(makeReq("10.0.0.22"), res, () => {});
+      expect(res.statusCode).toBe(200);
+      expect(res.headers["Retry-After"]).toBeUndefined();
+      expect(res.headers["X-RateLimit-Retry-After"]).toBeUndefined();
     });
 
     it("sets informational rate-limit headers on allowed requests", async () => {
@@ -288,6 +308,137 @@ describe("createRpcRateLimiter", () => {
       await mw(req, res, () => { next = true; });
       expect(next).toBe(false);
       expect(res.statusCode).toBe(429);
+    });
+  });
+
+  describe("trustedProxyHops (rightmost X-Forwarded-For selection)", () => {
+    /** Runs one request and returns the Redis bucket key the middleware used. */
+    async function captureBucketKey(
+      options: { trustedProxyHops?: number; trustProxy?: boolean },
+      req: RpcRequest,
+      endpoint = "hops-ep"
+    ): Promise<string> {
+      let bucketKey = "";
+      const spyRedis = {
+        async eval(
+          _script: string,
+          _numKeys: number,
+          key: string,
+          _maxTokens: string,
+          _refillRate: string,
+          _nowMs: string,
+          _ttl: string
+        ): Promise<[number, number, number]> {
+          bucketKey = key;
+          return [1, 59, 0];
+        },
+      };
+      const mw = createRpcRateLimiter(endpoint, "public", spyRedis as never, { maxTokens: 1 }, options);
+      await mw(req, new MockResponse(), () => {});
+      expect(bucketKey).not.toBe("");
+      return bucketKey;
+    }
+
+    it("trustedProxyHops: 1 rate-limits a spoofed X-Forwarded-For by the proxy-appended address", async () => {
+      const mw = createRpcRateLimiter("soroban-rpc", "public", redis as never, { maxTokens: 1 }, {
+        trustedProxyHops: 1,
+      });
+      // Two requests: identical proxy-appended entry (203.0.113.7), different
+      // client-supplied spoofs. They must share one bucket.
+      const req1: RpcRequest = { headers: { "x-forwarded-for": "9.9.9.9, 203.0.113.7" }, ip: "10.9.9.9" };
+      const req2: RpcRequest = { headers: { "x-forwarded-for": "8.8.4.4, 203.0.113.7" }, ip: "10.9.9.9" };
+      await mw(req1, new MockResponse(), () => {});
+      const res = new MockResponse();
+      let next = false;
+      await mw(req2, res, () => { next = true; });
+      expect(next).toBe(false);
+      expect(res.statusCode).toBe(429);
+    });
+
+    it("trustedProxyHops: 1 keys the bucket on the proxy-appended entry, not the client-supplied one", async () => {
+      const req: RpcRequest = { headers: { "x-forwarded-for": "9.9.9.9, 203.0.113.7" } };
+      const key = await captureBucketKey({ trustedProxyHops: 1 }, req, "hops-key");
+      expect(key).toBe("rl:hops-key:public:203.0.113.7");
+    });
+
+    it("trustedProxyHops works without trustProxy and with an array-form X-Forwarded-For header", async () => {
+      const req: RpcRequest = { headers: { "x-forwarded-for": ["9.9.9.9, 203.0.113.7"] }, ip: "10.9.9.9" };
+      const key = await captureBucketKey({ trustedProxyHops: 1 }, req, "hops-array");
+      expect(key).toBe("rl:hops-array:public:203.0.113.7");
+    });
+
+    it("trustedProxyHops: 2 selects the entry two positions from the right", async () => {
+      const req: RpcRequest = { headers: { "x-forwarded-for": "9.9.9.9, 198.51.100.3, 203.0.113.7" } };
+      const key = await captureBucketKey({ trustedProxyHops: 2 }, req, "hops-two");
+      expect(key).toBe("rl:hops-two:public:198.51.100.3");
+    });
+
+    it("trustedProxyHops larger than the list length falls back to the socket address", async () => {
+      const req: RpcRequest = {
+        headers: { "x-forwarded-for": "9.9.9.9, 203.0.113.7" },
+        socket: { remoteAddress: "192.168.1.9" },
+      };
+      const key = await captureBucketKey({ trustedProxyHops: 5 }, req, "hops-short");
+      expect(key).toBe("rl:hops-short:public:192.168.1.9");
+    });
+
+    it("trustedProxyHops falls back to the socket address when the header is absent", async () => {
+      const req: RpcRequest = { headers: {}, ip: "10.0.0.77" };
+      const key = await captureBucketKey({ trustedProxyHops: 1 }, req, "hops-absent");
+      expect(key).toBe("rl:hops-absent:public:10.0.0.77");
+    });
+
+    it("trustedProxyHops takes precedence over the trustProxy leftmost behaviour", async () => {
+      const req: RpcRequest = { headers: { "x-forwarded-for": "9.9.9.9, 203.0.113.7" } };
+      const key = await captureBucketKey({ trustProxy: true, trustedProxyHops: 1 }, req, "hops-prec");
+      expect(key).toBe("rl:hops-prec:public:203.0.113.7");
+    });
+
+    it("throws a TypeError for a non-integer or non-positive trustedProxyHops", () => {
+      expect(() =>
+        createRpcRateLimiter("soroban-rpc", "public", redis as never, { maxTokens: 1 }, { trustedProxyHops: 0 })
+      ).toThrow(TypeError);
+      expect(() =>
+        createRpcRateLimiter("soroban-rpc", "public", redis as never, { maxTokens: 1 }, { trustedProxyHops: 1.5 })
+      ).toThrow(TypeError);
+      expect(() =>
+        createRpcRateLimiter("soroban-rpc", "public", redis as never, { maxTokens: 1 }, { trustedProxyHops: Number.NaN })
+      ).toThrow(TypeError);
+    });
+
+    it("warns exactly once per process that the trustProxy leftmost value is spoofable", async () => {
+      _resetTrustProxyWarning();
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const mw = createRpcRateLimiter("soroban-rpc", "public", redis as never, { maxTokens: 60 }, {
+          trustProxy: true,
+        });
+        const req: RpcRequest = { headers: { "x-forwarded-for": "203.0.113.1" } };
+        await mw(req, new MockResponse(), () => {});
+        await mw(req, new MockResponse(), () => {});
+        const spoofableCalls = warn.mock.calls.filter((args) =>
+          String(args[0]).includes("spoofable")
+        );
+        expect(spoofableCalls).toHaveLength(1);
+        expect(String(spoofableCalls[0][0])).toContain("trustedProxyHops");
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it("does not log the leftmost spoofability warning when trustedProxyHops is set", async () => {
+      _resetTrustProxyWarning();
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const mw = createRpcRateLimiter("soroban-rpc", "public", redis as never, { maxTokens: 60 }, {
+          trustedProxyHops: 1,
+        });
+        const req: RpcRequest = { headers: { "x-forwarded-for": "9.9.9.9, 203.0.113.7" } };
+        await mw(req, new MockResponse(), () => {});
+        expect(warn.mock.calls.filter((args) => String(args[0]).includes("spoofable"))).toHaveLength(0);
+      } finally {
+        warn.mockRestore();
+      }
     });
   });
 
@@ -591,6 +742,122 @@ describe("createRpcRateLimiter", () => {
       expect(() => validateTierName("bad tier")).toThrow(TypeError);
       expect(() => validateTierName("tier:colon")).toThrow(TypeError);
       expect(() => validateTierName("tier*")).toThrow(TypeError);
+    });
+  });
+
+  // ─── config validation (issue #36) ────────────────────────────────────────
+  describe("creation-time config validation (issue #36)", () => {
+    const fullConfig = { maxTokens: 10, refillRate: 1, windowSeconds: 60 };
+
+    it("throws TypeError for an empty endpoint string", () => {
+      expect(() =>
+        createRpcRateLimiter("", "public", redis as never)
+      ).toThrow(TypeError);
+      expect(() =>
+        createRpcRateLimiter("", "custom", redis as never, fullConfig)
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for maxTokens: 0 (zero-capacity bucket blocks every request)", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: 0, refillRate: 1, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for maxTokens < 0", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: -5, refillRate: 1, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for maxTokens: NaN", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: NaN, refillRate: 1, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for maxTokens: Infinity", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: Infinity, refillRate: 1, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for maxTokens supplied as a string (untyped callers)", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: "10" as never, refillRate: 1, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for refillRate: 0 (divides by zero in Lua)", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: 10, refillRate: 0, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for refillRate < 0", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: 10, refillRate: -1, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for refillRate: NaN", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: 10, refillRate: NaN, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for refillRate: Infinity", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: 10, refillRate: Infinity, windowSeconds: 60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for windowSeconds: 0", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: 10, refillRate: 1, windowSeconds: 0 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for windowSeconds < 0", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: 10, refillRate: 1, windowSeconds: -60 })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for windowSeconds: NaN", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: 10, refillRate: 1, windowSeconds: NaN })
+      ).toThrow(TypeError);
+    });
+
+    it("throws TypeError for a typo'd built-in tier name used as a custom tier without full config", () => {
+      // "Public" (capital P) is not a built-in tier, so it needs a full config
+      expect(() =>
+        createRpcRateLimiter("ep", "Public", redis as never)
+      ).toThrow(TypeError);
+    });
+
+    it("the TypeError message names the offending field", () => {
+      let err: unknown;
+      try {
+        createRpcRateLimiter("ep", "custom", redis as never, { maxTokens: 10, refillRate: 0, windowSeconds: 60 });
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(TypeError);
+      expect((err as TypeError).message).toMatch(/refillRate/);
+    });
+
+    it("a valid partial config override on a built-in tier still passes (only maxTokens overridden)", () => {
+      expect(() =>
+        createRpcRateLimiter("soroban-rpc", "public", redis as never, { maxTokens: 120 })
+      ).not.toThrow();
+    });
+
+    it("a fully valid custom config does not throw", () => {
+      expect(() =>
+        createRpcRateLimiter("ep", "enterprise", redis as never, { maxTokens: 1000, refillRate: 10, windowSeconds: 60 })
+      ).not.toThrow();
     });
   });
 });

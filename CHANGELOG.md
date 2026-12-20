@@ -9,6 +9,116 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-20 — fix/rate-limiter-config-validation (issue #36: validate limiter config and tier at creation instead of failing inside Lua)
+
+#### Changes
+- **`src/rpcRateLimiter.ts`** — a new `validateResolvedConfig()` helper is
+  called at the end of `createRpcRateLimiter()` after the config is merged.
+  It throws a `TypeError` naming the offending field when: `maxTokens` is not a
+  finite number or is `< 1`; `refillRate` is not a finite number or is `<= 0`
+  (a zero refill rate divides by zero in the Lua script and returns an infinite
+  `retryAfter`); `windowSeconds` is not a finite number or is `<= 0`; or
+  `endpoint` is not a non-empty string. String values, `NaN`, `Infinity`, and
+  negatives are all rejected. A partial config override on a built-in tier
+  merges before validation, so only the final resolved values are checked.
+- **`tests/rpcRateLimiter.test.ts`** — a new `creation-time config validation
+  (issue #36)` describe block with 16 tests covering every invalid value
+  category, the error-message field-naming requirement, the partial-override
+  happy path, and the fully valid custom config happy path.
+- **`docs/claims-audit.md`** — rows 83–85 added for the new validation
+  behaviour.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #36
+
+### 2026-12-20 — fix/rate-limiter-retry-after-header (issue #38: send the standard Retry-After header on 429 responses)
+
+#### Changes
+- **`src/rpcRateLimiter.ts`** — the `!allowed` branch now also sets the
+  standard `Retry-After` header to the same whole-seconds value as the existing
+  `X-RateLimit-Retry-After`, so HTTP clients, proxies, and SDKs that read only
+  the standard header honour the backoff. `X-RateLimit-Retry-After` is kept
+  unchanged for existing consumers. The module header lists the behaviour. No
+  change to the JSON body or the other headers.
+- **`tests/rpcRateLimiter.test.ts`** — two new tests: on a 429 both headers are
+  present with the same positive value, and on an allowed request neither
+  `Retry-After` nor `X-RateLimit-Retry-After` is set.
+- **`README.md`** — the RPC Rate Limiter intro now states that rejected requests
+  carry both headers with the same value.
+- **`docs/claims-audit.md`** — row 21 updated to cover both headers and the
+  allowed-request absence.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #38
+
+### 2026-12-20 — fix/rate-limiter-trusted-proxy-hops (issue #35: stop trusting the spoofable leftmost X-Forwarded-For entry)
+
+#### Changes
+- **`src/rpcRateLimiter.ts`** — new `RpcRateLimiterOptions.trustedProxyHops`
+  (integer ≥ 1, validated at creation time with a `TypeError` naming the field).
+  When set, `resolveIdentifier()` picks the `X-Forwarded-For` entry that many
+  positions from the **right** of the list — `trustedProxyHops: 1` selects the
+  entry appended by the nearest proxy, which a client cannot forge because
+  proxies append to the right of whatever the client sent. Array-form headers
+  and comma-separated strings are both parsed by a new
+  `parseForwardedFor()` helper. When the list is shorter than the hop count or
+  the header is absent, resolution falls back to `req.ip` /
+  `req.socket.remoteAddress` instead of trusting a client-supplied entry.
+  `trustProxy: true` without `trustedProxyHops` keeps the historical leftmost
+  behaviour, but now logs one `console.warn` per process (module-level flag,
+  reset helper `_resetTrustProxyWarning()` for tests) stating that the leftmost
+  value is spoofable and recommending `trustedProxyHops`. The `trustProxy` and
+  new option doc comments, and the module header, describe the rule.
+- **`tests/rpcRateLimiter.test.ts`** — new
+  `trustedProxyHops (rightmost X-Forwarded-For selection)` describe: a spoofed
+  client-supplied prefix plus a constant proxy-appended entry shares one bucket
+  (second request 429); the bucket key equals the proxy-appended entry; the
+  array-form header and a hop count of 2 are covered; hops beyond the list
+  length and an absent header fall back to the socket/`req.ip` address;
+  `trustedProxyHops` overrides the `trustProxy` leftmost path; invalid hop
+  values throw `TypeError`; the spoofability warning fires exactly once per
+  process and not at all when `trustedProxyHops` is set. Existing leftmost
+  `trustProxy` tests are unchanged and still pass.
+- **`README.md`** — new "Behind a reverse proxy" paragraph in the RPC Rate
+  Limiter section documents `trustedProxyHops`, the fallback rule, and the
+  spoofable-leftmost caveat behind plain `trustProxy`.
+- **`SECURITY.md`** — the `rpcRateLimiter` section gains a leading bullet on
+  `X-Forwarded-For` spoofing, rightmost hop selection, and the fallback.
+- **`docs/configuration.md`** — `trustProxy` row updated and a
+  `trustedProxyHops` row added to `RpcRateLimiterOptions`.
+- **`docs/claims-audit.md`** — row 22 rewritten for the hop rule; rows 81–82
+  added.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #35
+
 ### 2026-12-20 — fix/rate-limiter-bucket-ttl (issue #37: size the Redis bucket key TTL to the full refill time)
 
 #### Changes
