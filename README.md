@@ -416,33 +416,26 @@ the event unseen so the relay can redeliver it, while `"drop-oldest"` discards
 the oldest buffered event. Consuming the queue (via `dequeue()`) stays your
 responsibility.
 
-**Custom idempotency stores:** pass any object that satisfies `IdempotencyStore` as
-the second argument to `createHorizonEventHandler()` / `HorizonEventHandler.create()`.
-The interface requires `has(id)` and `mark(id, ts)`. Optionally implement
-`hasAndMark(id, ts)` — when present, the handler calls it instead of `has()` + `mark()`
-for an atomic check-and-set, eliminating the TOCTOU race. Both built-in stores implement
-it. Example:
-
-```typescript
-// Minimal custom store (PostgreSQL, DynamoDB, etc.)
-const myStore: IdempotencyStore = {
-  has: async (id) => { /* query your DB */ return false; },
-  mark: async (id, ts) => { /* insert into your DB */ },
-  // Optional: implement hasAndMark for atomic check-and-set
-  hasAndMark: async (id, ts) => {
-    // Returns true if already seen, false if freshly marked
-    const inserted = await db.insertIfNotExists({ id, ts });
-    return !inserted;
-  },
-};
-```
+The default in-memory idempotency store (`HorizonIdempotencyStore`) automatically
+purges entries older than `ttlSeconds` (default 300 s, matching the replay window)
+so it no longer grows without bound under default use. Pass `maxEntries` to also
+cap the total number of entries — the oldest is evicted when the store is full.
+Both options are set via the `HorizonIdempotencyStoreOptions` constructor argument.
 
 <!-- example: horizon-event-handler -->
 ```typescript
 import { HorizonEventHandler, expressHorizonHandler } from 'soroban-ts-sdk';
 
+const secret = process.env['HORIZON_WEBHOOK_SECRET'];
+if (!secret) {
+  throw new Error(
+    'HORIZON_WEBHOOK_SECRET is not set. ' +
+    'Generate a random secret of at least 32 bytes and set it as an environment variable.'
+  );
+}
+
 const handler = HorizonEventHandler.create({
-  secret: process.env['HORIZON_WEBHOOK_SECRET'] ?? 'dev-secret',
+  secret,
   onEvent: async (event) => {
     if (event.type === 'payment') {
       console.log('processing payment:', event.id);

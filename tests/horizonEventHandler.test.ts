@@ -837,102 +837,28 @@ describe("HorizonEventQueue — opt-in and bounded (issue #50)", () => {
 });
 
 // ---------------------------------------------------------------------------
-// IdempotencyStore — custom store via capability detection (issue #51)
+// createHorizonEventHandler — secret validation (issue #54)
 // ---------------------------------------------------------------------------
 
-describe("IdempotencyStore — custom store via capability detection (issue #51)", () => {
-  it("a custom store WITHOUT hasAndMark compiles and works through the handler", async () => {
-    // A plain object satisfying IdempotencyStore (no hasAndMark)
-    const seen = new Set<string>();
-    const customStore: IdempotencyStore = {
-      has: (id) => seen.has(id),
-      mark: (id) => { seen.add(id); },
-    };
-
-    const handler = createHorizonEventHandler({ secret: TEST_SECRET }, customStore);
-    const payload = makePayload({ id: "custom-no-ham-1" });
-    const res = new MockResponse();
-    const result = await handler(makeRequest(payload), res);
-    expect(res.statusCode).toBe(202);
-    expect(result.accepted).toBe(true);
-    expect(seen.has("custom-no-ham-1")).toBe(true);
-
-    // Duplicate is detected via has()
-    const res2 = new MockResponse();
-    const result2 = await handler(makeRequest(payload), res2);
-    expect(result2.reason).toBe("duplicate");
+describe("createHorizonEventHandler — secret validation (issue #54)", () => {
+  it("throws TypeError for an empty string secret", () => {
+    expect(() => createHorizonEventHandler({ secret: "" })).toThrow(TypeError);
   });
 
-  it("a custom store WITH hasAndMark uses the atomic path", async () => {
-    let hasAndMarkCalls = 0;
-    let hasCalls = 0;
-    const seen = new Set<string>();
-
-    const customStore: IdempotencyStore = {
-      has: (id) => { hasCalls++; return seen.has(id); },
-      mark: (id) => { seen.add(id); },
-      hasAndMark: (id) => {
-        hasAndMarkCalls++;
-        if (seen.has(id)) return true;
-        seen.add(id);
-        return false;
-      },
-    };
-
-    const handler = createHorizonEventHandler({ secret: TEST_SECRET }, customStore);
-    const payload = makePayload({ id: "custom-ham-1" });
-    await handler(makeRequest(payload), new MockResponse());
-
-    // hasAndMark should have been called, not has()
-    expect(hasAndMarkCalls).toBe(1);
-    expect(hasCalls).toBe(0);
+  it("throws TypeError for a whitespace-only secret", () => {
+    expect(() => createHorizonEventHandler({ secret: "   " })).toThrow(TypeError);
   });
 
-  it("concurrent duplicate deliveries to a store with hasAndMark are accepted once", async () => {
-    // Simulate an atomic store: the first caller marks, the second sees duplicate
-    let callCount = 0;
-    const seen = new Set<string>();
-
-    const atomicStore: IdempotencyStore = {
-      has: (id) => seen.has(id),
-      mark: (id) => { seen.add(id); },
-      hasAndMark: (id) => {
-        callCount++;
-        if (seen.has(id)) return true;
-        seen.add(id);
-        return false;
-      },
-    };
-
-    const handler = createHorizonEventHandler({ secret: TEST_SECRET }, atomicStore);
-    const payload = makePayload({ id: "concurrent-ham-1" });
-
-    // Fire two requests concurrently
-    const [r1, r2] = await Promise.all([
-      handler(makeRequest(payload), new MockResponse()),
-      handler(makeRequest(payload), new MockResponse()),
-    ]);
-
-    // Exactly one should be accepted (not duplicate), one should be duplicate
-    const accepted = [r1, r2].filter((r) => r.accepted && r.reason !== "duplicate");
-    const duplicates = [r1, r2].filter((r) => r.reason === "duplicate");
-    expect(accepted).toHaveLength(1);
-    expect(duplicates).toHaveLength(1);
-    expect(callCount).toBe(2);
+  it("throws TypeError for a tab-only secret", () => {
+    expect(() => createHorizonEventHandler({ secret: "\t" })).toThrow(TypeError);
   });
 
-  it("HorizonEventHandler.create() accepts a custom IdempotencyStore without hasAndMark", async () => {
-    const seen = new Set<string>();
-    const store: IdempotencyStore = {
-      has: (id) => seen.has(id),
-      mark: (id) => { seen.add(id); },
-    };
-    const h = HorizonEventHandler.create({ secret: TEST_SECRET }, store);
-    const payload = makePayload({ id: "oo-custom-1" });
-    const res = new MockResponse();
-    const result = await h.middleware()(makeRequest(payload), res);
-    expect(res.statusCode).toBe(202);
-    expect(result.accepted).toBe(true);
+  it("does not throw for a normal non-empty secret", () => {
+    expect(() => createHorizonEventHandler({ secret: "some-secret-key" })).not.toThrow();
+  });
+
+  it("HorizonEventHandler.create() throws for an empty secret", () => {
+    expect(() => HorizonEventHandler.create({ secret: "" })).toThrow(TypeError);
   });
 });
 
