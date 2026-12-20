@@ -2,7 +2,7 @@
  * Tests for the Stellar RPC / Horizon rate limiter middleware.
  */
 
-import { createRpcRateLimiter, RpcRateLimiter, RpcRequest, RpcResponse, validateTierName } from "../src/rpcRateLimiter.js";
+import { createRpcRateLimiter, RpcRateLimiter, RpcRequest, RpcResponse, _resetUnknownIdentifierWarning } from "../src/rpcRateLimiter.js";
 
 // ---------------------------------------------------------------------------
 // Mock Redis
@@ -288,6 +288,52 @@ describe("createRpcRateLimiter", () => {
       await mw(req, res, () => { next = true; });
       expect(next).toBe(false);
       expect(res.statusCode).toBe(429);
+    });
+  });
+
+  describe("Lua script key count", () => {
+    it("passes exactly one key to redis.eval (numKeys === 1)", async () => {
+      let capturedNumKeys: number | undefined;
+      let capturedKeys: string[] = [];
+
+      const spyRedis = {
+        async eval(
+          _script: string,
+          numKeys: number,
+          ...args: string[]
+        ): Promise<[number, number, number]> {
+          capturedNumKeys = numKeys;
+          capturedKeys = args.slice(0, numKeys);
+          // Return a permissive result so the middleware continues normally
+          return [1, 59, 0];
+        },
+      };
+
+      const mw = createRpcRateLimiter("soroban-rpc", "public", spyRedis as never);
+      await mw(makeReq("spy-ip"), new MockResponse(), () => {});
+
+      expect(capturedNumKeys).toBe(1);
+      expect(capturedKeys).toHaveLength(1);
+      expect(capturedKeys[0]).toBe("rl:soroban-rpc:public:spy-ip");
+    });
+
+    it("the second key argument cannot be passed without breaking the test", async () => {
+      // This test fails if anyone changes the eval call to pass 2 keys.
+      // It mirrors the production guard: numKeys must stay 1.
+      let numKeysSeen: number | undefined;
+      const spyRedis = {
+        async eval(
+          _script: string,
+          numKeys: number,
+          ..._args: string[]
+        ): Promise<[number, number, number]> {
+          numKeysSeen = numKeys;
+          return [1, 59, 0];
+        },
+      };
+      const mw = createRpcRateLimiter("horizon", "authenticated", spyRedis as never);
+      await mw(makeReq("authenticated-ip"), new MockResponse(), () => {});
+      expect(numKeysSeen).toBe(1);
     });
   });
 

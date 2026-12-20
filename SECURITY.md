@@ -42,8 +42,11 @@ This library has not undergone a formal security audit. It is not formally verif
 
 ### `rpcRateLimiter`
 
-- The Lua token bucket script is atomic within a single Redis instance. In a Redis
-  Cluster, ensure bucket keys hash to the same slot (see SECURITY note in
+- The Lua token bucket script touches exactly one key per call (`KEYS[1]`), so
+  each bucket lives on exactly one Redis node. In a Redis Cluster, a single-key
+  script routes to the node that owns that slot — no hash-tags or cross-slot
+  coordination are needed. Redis Cluster behaviour is untested; only
+  single-instance Redis is covered by the CI integration tests (see
   [`docs/claims-audit.md`](docs/claims-audit.md) claim #46).
 - By default the limiter fails open on Redis errors — requests pass through rather
   than being blocked. Set `failOpen: false` in `RpcRateLimiterOptions` to respond
@@ -56,6 +59,29 @@ This library has not undergone a formal security audit. It is not formally verif
 - Framework adapters (`honoRateLimiter`, `fastifyRateLimiter`) both call
   `limiter.check()` internally and share the same Redis buckets as the Express
   middleware. No separate configuration is needed for adapter-level rate limiting.
+
+#### Unknown client identifier (unresolvable IP)
+
+When a request arrives with no resolvable IP address (no `req.ip`, no
+`req.socket?.remoteAddress`, and no `X-Forwarded-For` when `trustProxy` is
+false), `resolveIdentifier` returns `null`. The `onUnknownIdentifier` option
+in `RpcRateLimiterOptions` controls what happens next:
+
+- **`"unknown-bucket"` (default)** — all such requests share one bucket,
+  keyed `rl:<endpoint>:<tier>:unknown`. This means unrelated callers whose
+  address cannot be resolved are limited together, and an attacker that can
+  suppress its address can exhaust the shared pool to deny service to other
+  unidentified callers. A warning is logged once per process via
+  `console.warn` so the fallback is visible to operators.
+
+- **`"reject"`** — the middleware responds 429 immediately without consuming
+  any bucket tokens and without calling Redis. Use this in deployments where
+  unresolvable addresses are unexpected (e.g. behind a proxy that always sets
+  `X-Forwarded-For`) and shared lockout is not acceptable.
+
+The default preserves historical behaviour. Deployments that require strict
+per-caller isolation should use `"reject"` and ensure every request carries a
+resolvable source address.
 
 ### `horizonEventHandler`
 
