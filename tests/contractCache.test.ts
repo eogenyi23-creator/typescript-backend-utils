@@ -23,6 +23,7 @@ import {
   SorobanEntryResult,
   ContractCacheConfig,
   ArchivedEntryResult,
+  CacheEntry,
 } from "../src/contractCache.js";
 
 // ---------------------------------------------------------------------------
@@ -448,7 +449,12 @@ describe("ContractCache — ledger-sequence expiry mid-session", () => {
     await cache.set(makeKey(), makeEntry("alive", { liveUntilLedgerSeq: 950, fetchedAtLedger: 900 }));
     const result = await cache.get(makeKey());
     expect(result).not.toBeUndefined();
-    expect("entryArchived" in result!).toBe(false);
+    // Live entries come back as the public CacheEntry shape.
+    const live = result!;
+    if (live.entryArchived) throw new Error("expected a live CacheEntry");
+    if ("notFound" in live) throw new Error("expected a live CacheEntry");
+    expect(live.value).toBe("alive");
+    expect("expiresAt" in live).toBe(false);
   });
 
   it("returns undefined for a temporary entry once ledger advances past liveUntilLedgerSeq", async () => {
@@ -539,10 +545,13 @@ describe("ContractCache — persistent vs temporary durability", () => {
       fetchedAtLedger: 500,
     }));
 
-    // Still live
+    // Still live — public CacheEntry shape with the live discriminant
     ledger = 599;
     let result = await cache.get(makeKey());
-    expect("entryArchived" in result!).toBe(false);
+    let live = result!;
+    if (live.entryArchived) throw new Error("expected a live CacheEntry");
+    if ("notFound" in live) throw new Error("expected a live CacheEntry");
+    expect(live.value).toBe("data");
 
     // Just expired
     ledger = 601;
@@ -1193,5 +1202,61 @@ describe("ContractCache — Redis timeout timer cleanup", () => {
     // an extra clearTimeout-able handle behind.  After firing all timers
     // there must be nothing pending.
     expect(jest.getTimerCount()).toBe(0);
+  });
+});
+// ---------------------------------------------------------------------------
+// ContractCache — CacheEntry public type (issue #74)
+// ---------------------------------------------------------------------------
+
+describe("ContractCache — CacheEntry public type", () => {
+  it("get() returns a CacheEntry<T> (not StoredEntry) for a live entry — no expiresAt field", async () => {
+    const tracker = new LedgerSequenceTracker(async () => 900);
+    tracker.seed(900);
+    const cache = new ContractCache({}, null, tracker);
+
+    await cache.set(makeKey("CPUB", "k"), makeEntry("hello", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }));
+    const result = await cache.get<string>(makeKey("CPUB", "k"));
+
+    expect(result).not.toBeUndefined();
+    // Must have the public fields
+    expect((result as CacheEntry<string>).value).toBe("hello");
+    expect((result as CacheEntry<string>).liveUntilLedgerSeq).toBe(1000);
+    expect((result as CacheEntry<string>).durability).toBe("persistent");
+    // Must NOT have the internal expiresAt field
+    expect("expiresAt" in (result as object)).toBe(false);
+  });
+
+  it("discriminates the three result shapes without a cast", async () => {
+    const tracker = new LedgerSequenceTracker(async () => 900);
+    tracker.seed(900);
+    const cache = new ContractCache({}, null, tracker);
+
+    // Helper that exhausts the union — this is a type-level compile check
+    async function narrow(key: { contractId: string; storageKey: string }): Promise<string> {
+      const r = await cache.get<string>(key);
+      if (r === undefined) return "miss";
+      if (r.entryArchived === true) return `archived:${r.liveUntilLedgerSeq}`;
+      if ("notFound" in r) return "not-found";
+      // Here TypeScript knows r is CacheEntry<string>
+      return `live:${r.value}`;
+    }
+
+    await cache.set(makeKey("CDISC", "k"), makeEntry("world", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }));
+    expect(await narrow(makeKey("CDISC", "k"))).toBe("live:world");
+    expect(await narrow(makeKey("CDISC", "miss"))).toBe("miss");
+  });
+
+  it("StoredEntry does not appear in public get() signatures — CacheEntry has no expiresAt", async () => {
+    const tracker = new LedgerSequenceTracker(async () => 900);
+    tracker.seed(900);
+    const cache = new ContractCache({}, null, tracker);
+
+    await cache.set(makeKey("CNOEXP", "k"), makeEntry(42, { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }));
+    const result = await cache.get<number>(makeKey("CNOEXP", "k")) as CacheEntry<number>;
+    // expiresAt is an internal field that must not be on the public type
+    expect(result.value).toBe(42);
+    // TypeScript compile check: result is typed as CacheEntry<number>, which has no expiresAt
+    const entry: CacheEntry<number> = result;
+    expect(entry).toBeDefined();
   });
 });

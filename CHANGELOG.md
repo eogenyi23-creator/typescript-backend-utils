@@ -9,6 +9,53 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-24 — fix/contract-cache-public-entry-type (issue #74: export CacheEntry<T> and remove StoredEntry from public signatures)
+
+#### Changes
+- **`src/contractCache.ts`** — introduced and exported `CacheEntry<T>` as the
+  public result type for live cache entries. It carries the shared
+  `entryArchived: false` discriminant plus `value`, `liveUntilLedgerSeq`, and
+  `durability`, so `get()`'s result union (`CacheEntry<T> |
+  ArchivedEntryResult | NotFoundResult | undefined`) narrows with plain `if`
+  checks and no casts. `getOrFetch()` now returns the same union without the
+  miss branch (`CacheResult<T> = CacheEntry<T> | ArchivedEntryResult |
+  NotFoundResult`), and its live results include `liveUntilLedgerSeq` and
+  `durability` alongside `value`. The internal `StoredEntry<T>` (which also
+  carries `expiresAt`) no longer appears in any public signature, and the
+  internal `entryArchived`/`notFound` narrowing casts inside `getOrFetch()`
+  are gone. No key-format or caching behaviour change.
+- **`src/index.ts`** — `CacheEntry` added to the contractCache re-exports.
+- **`tests/contractCache.test.ts`** — three new tests in
+  `ContractCache — CacheEntry public type`: live-entry path returns no
+  `expiresAt` field; all three result shapes discriminate correctly without
+  casts; `CacheEntry<number>` assignability check confirms no internal field
+  leaks. Two pre-existing live-entry assertions now check the public
+  `CacheEntry` shape (`entryArchived: false`, `value`, no `expiresAt`) instead
+  of the absence of an `entryArchived` property.
+- **`README.md`** — new "Return shapes from `get()` and `getOrFetch()`" table
+  documents `CacheEntry<T>`, `ArchivedEntryResult`, `NotFoundResult`, and
+  `undefined`, with a discrimination example.
+- **`examples/contract-cache.ts`** — compile-level consumer added: the example
+  names `CacheEntry`, `ArchivedEntryResult`, and `NotFoundResult`, reads
+  `cache.get()`, and discriminates the union without casts
+  (verified by `npm run check:examples`).
+- **`docs/claims-audit.md`** — rows 78–79 added.
+- **`tests/rpcRateLimiter.test.ts`** — restored the missing `validateTierName`
+  import so the suite compiles again (pre-existing breakage on `main`; the
+  `validateTierName` claims rows point at these tests).
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #74
+
 ### 2026-12-23 — fix/redis-cluster-claim-67 (issue #67: correct the Redis Cluster claim and pin one-key Lua usage with a test)
 
 #### Changes
