@@ -9,6 +9,40 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-28 — fix/reject-empty-secret-54 (issue #54: reject empty secret and remove dev-secret fallback)
+
+#### Changes
+- **`src/horizonEventHandler.ts`** — `createHorizonEventHandler()` now throws a
+  `TypeError` when `config.secret` is empty or whitespace-only, before any
+  request is served. An empty HMAC key signs every payload (all signatures
+  verify), so a misconfigured empty secret is a critical authentication bypass.
+- **`examples/horizon-event-handler.ts`** — removed the `?? 'dev-secret'`
+  fallback; the example now throws a clear `Error` when
+  `HORIZON_WEBHOOK_SECRET` is not set, so developers copying it are forced to
+  supply a real secret.
+- **`README.md`** — the `horizon-event-handler` snippet updated to match the
+  example file (required by `npm run check:readme-examples`).
+- **`SECURITY.md`** — `horizonEventHandler` section gains a leading bullet
+  recommending a random secret of at least 32 bytes and noting that
+  `createHorizonEventHandler()` rejects empty/whitespace-only values.
+- **`tests/horizonEventHandler.test.ts`** — new
+  `createHorizonEventHandler — secret validation (issue #54)` describe block:
+  empty string, whitespace-only, tab-only, a normal non-empty secret, and
+  `HorizonEventHandler.create()` with an empty secret.
+- **`docs/claims-audit.md`** — row 87 added.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #54
+
 ### 2026-12-27 — docs/transaction-batcher-sequence-numbers (issue #47: document sequence-number handling for concurrent submission)
 
 #### Changes

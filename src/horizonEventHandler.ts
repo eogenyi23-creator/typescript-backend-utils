@@ -402,6 +402,13 @@ export function createHorizonEventHandler(
   idempotency: HorizonIdempotencyStore | RedisIdempotencyStore = new HorizonIdempotencyStore(),
   queue?: HorizonEventQueue
 ): (req: HorizonEventRequest, res: HorizonEventResponse) => Promise<HorizonEventResult> {
+  if (typeof config.secret !== "string" || config.secret.trim() === "") {
+    throw new TypeError(
+      "HorizonEventHandlerConfig.secret must be a non-empty, non-whitespace-only string. " +
+      "Set HORIZON_WEBHOOK_SECRET to a random secret of at least 32 bytes."
+    );
+  }
+
   const maxAge = config.maxAgeSeconds ?? 300;
   // Every age computation and idempotency-store timestamp flows through this
   // clock so boundary behaviour is testable without fake timers. The default

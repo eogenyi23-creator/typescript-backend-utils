@@ -836,6 +836,32 @@ describe("HorizonEventQueue — opt-in and bounded (issue #50)", () => {
 });
 
 // ---------------------------------------------------------------------------
+// createHorizonEventHandler — secret validation (issue #54)
+// ---------------------------------------------------------------------------
+
+describe("createHorizonEventHandler — secret validation (issue #54)", () => {
+  it("throws TypeError for an empty string secret", () => {
+    expect(() => createHorizonEventHandler({ secret: "" })).toThrow(TypeError);
+  });
+
+  it("throws TypeError for a whitespace-only secret", () => {
+    expect(() => createHorizonEventHandler({ secret: "   " })).toThrow(TypeError);
+  });
+
+  it("throws TypeError for a tab-only secret", () => {
+    expect(() => createHorizonEventHandler({ secret: "\t" })).toThrow(TypeError);
+  });
+
+  it("does not throw for a normal non-empty secret", () => {
+    expect(() => createHorizonEventHandler({ secret: "some-secret-key" })).not.toThrow();
+  });
+
+  it("HorizonEventHandler.create() throws for an empty secret", () => {
+    expect(() => HorizonEventHandler.create({ secret: "" })).toThrow(TypeError);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // HorizonEventQueue — constructor option validation (issue #50)
 // ---------------------------------------------------------------------------
 
