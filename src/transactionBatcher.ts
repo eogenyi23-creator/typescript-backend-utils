@@ -19,7 +19,8 @@
  * Features:
  * - Generic over the submission result type T
  * - Configurable maxConcurrency, batchSize, maxRetries, backoff
- * - Exponential backoff with additive jitter (thundering-herd prevention)
+ * - Exponential backoff with additive jitter (thundering-herd prevention);
+ *   the retry delay — jitter included — never exceeds 30 s
  * - AbortSignal support for cancellation
  * - Per-task status tracking (pending / fulfilled / rejected)
  * - `shouldRetry(error, attempt)` callback to classify thrown errors
@@ -44,8 +45,11 @@ export interface TransactionBatcherConfig<T = unknown> {
   maxJitter?: number;
   /**
    * Jitter strategy for exponential backoff (default: "additive").
-   * - `"additive"` — exponential + Math.random() * maxJitter
-   * - `"full"`     — Math.random() * exponential (maxJitter unused)
+   * - `"additive"` — Math.min(cap, exponential + Math.random() * maxJitter)
+   * - `"full"`     — Math.min(cap, Math.random() * exponential) (maxJitter unused)
+   *
+   * In both modes the 30 s cap is applied after jitter, so the total delay
+   * never exceeds 30,000 ms.
    */
   jitterMode?: "additive" | "full";
   /**
@@ -140,11 +144,11 @@ function validateConfig(config: Required<Omit<TransactionBatcherConfig, "shouldR
 /**
  * Calculates exponential backoff with configurable jitter.
  *
- * - `"additive"` (default): exponential + Math.random() * maxJitter
- * - `"full"`: Math.random() * exponential (thundering-herd prevention;
+ * - `"additive"` (default): Math.min(cap, exponential + Math.random() * maxJitter)
+ * - `"full"`: Math.min(cap, Math.random() * exponential) (thundering-herd prevention;
  *   maxJitter is not used in this mode)
  *
- * Both modes cap the exponential component at 30 s.
+ * The cap is applied after jitter so the total delay never exceeds `cap`.
  */
 function calcBackoff(
   attempt: number,
@@ -154,11 +158,11 @@ function calcBackoff(
   jitterMode: "additive" | "full" = "additive",
   cap = 30_000
 ): number {
-  const exponential = Math.min(cap, baseMs * Math.pow(multiplier, attempt));
+  const exponential = baseMs * Math.pow(multiplier, attempt);
   if (jitterMode === "full") {
-    return Math.random() * exponential;
+    return Math.min(cap, Math.random() * exponential);
   }
-  return exponential + Math.random() * maxJitter;
+  return Math.min(cap, exponential + Math.random() * maxJitter);
 }
 
 /** Promise-based sleep that respects AbortSignal */
