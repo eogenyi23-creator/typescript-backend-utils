@@ -507,6 +507,7 @@ typescript-backend-utils/
 │   ├── transactionBatcher.test.ts
 │   ├── horizonEventHandler.test.ts
 │   ├── wasmPipeline.test.ts
+│   ├── packageIntegrity.test.ts # LICENSE file existence and content (issue #79)
 │   ├── harnessHelpers.test.ts # Unit tests for the pure testnet-harness helpers
 │   ├── adapters/
 │   │   ├── express.test.ts
@@ -532,6 +533,7 @@ typescript-backend-utils/
 │   └── publish.yml             # npm publish workflow
 ├── CHANGELOG.md                # Keep-a-Changelog history; every PR adds an [Unreleased] entry
 ├── CONTRIBUTING.md             # Setup, check sequence, PR process
+├── LICENSE                     # MIT License text
 ├── SECURITY.md                 # Threat model and vulnerability reporting
 ├── README.md
 ├── jest.config.js              # ts-jest ESM config; tests live under tests/
