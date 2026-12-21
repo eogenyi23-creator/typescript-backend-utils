@@ -611,6 +611,7 @@ describe("RedisIdempotencyStore", () => {
   // Minimal mock Redis that supports set() with NX / EX and exists()
   function makeMockRedis() {
     const store = new Map<string, string>();
+    const setCalls: Array<[string, string, "EX", number, "NX"]> = [];
     return {
       async set(
         key: string,
@@ -619,6 +620,7 @@ describe("RedisIdempotencyStore", () => {
         _ttl: number,
         nx: "NX"
       ): Promise<string | null> {
+        setCalls.push([key, value, ex, _ttl, nx]);
         void ex; void nx;
         if (store.has(key)) return null; // NX: key already exists
         store.set(key, value);
@@ -628,6 +630,7 @@ describe("RedisIdempotencyStore", () => {
         return store.has(key) ? 1 : 0;
       },
       store,
+      setCalls,
     };
   }
 
@@ -659,6 +662,20 @@ describe("RedisIdempotencyStore", () => {
     const idempotency = new RedisIdempotencyStore(redis as never);
     await idempotency.mark("evt-redis-3", 1000);
     expect(await idempotency.has("evt-redis-3")).toBe(true);
+  });
+
+  it("mark() and hasAndMark() use identical timestamped SET arguments", async () => {
+    const redis = makeMockRedis();
+    const idempotency = new RedisIdempotencyStore(redis as never, { ttlSeconds: 120 });
+    const timestamp = 1_700_000_000;
+
+    await idempotency.mark("evt-redis-same-write", timestamp);
+    await idempotency.hasAndMark("evt-redis-same-write", timestamp);
+
+    expect(redis.setCalls).toEqual([
+      ["horizon:idempotency:evt-redis-same-write", String(timestamp), "EX", 120, "NX"],
+      ["horizon:idempotency:evt-redis-same-write", String(timestamp), "EX", 120, "NX"],
+    ]);
   });
 
   it("uses SET NX EX — second hasAndMark does not overwrite first value", async () => {

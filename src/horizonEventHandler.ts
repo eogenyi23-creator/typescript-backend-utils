@@ -227,6 +227,8 @@ export class HorizonIdempotencyStore implements IdempotencyStore {
  *
  * Uses `SET NX EX` (set-if-not-exists with TTL) for atomic idempotency checks.
  * Safe to use across multiple server instances and survives process restarts.
+ * Keys use `${keyPrefix}${eventId}` and values are the event timestamp encoded
+ * with `String(ts)`.
  *
  * @example
  * import Redis from "ioredis";
@@ -285,11 +287,12 @@ export class RedisIdempotencyStore implements IdempotencyStore {
   }
 
   /**
-   * Marks an event ID as seen with the given timestamp.
+   * Marks an event ID as seen with the given timestamp. The Redis key is
+   * `${keyPrefix}${eventId}` and its value is `String(ts)`.
    * Note: prefer `hasAndMark()` for atomic check-and-set in a single round trip.
    */
-  async mark(eventId: string, _ts: number): Promise<void> {
-    await this.redis.set(this.key(eventId), "1", "EX", this.ttlSeconds, "NX");
+  async mark(eventId: string, ts: number): Promise<void> {
+    await this.redis.set(this.key(eventId), String(ts), "EX", this.ttlSeconds, "NX");
   }
 }
 
