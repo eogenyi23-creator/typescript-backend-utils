@@ -9,6 +9,15 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-21 — fix/76-horizon-body-size-limit (issue #76: bound Horizon event request bodies)
+
+#### Changes
+- **`src/horizonEventHandler.ts`** — added `maxBodyBytes` (default 1 MiB); requests above the configured limit receive HTTP 413 before HMAC verification or JSON parsing. The pure signature and payload-validation helpers are unchanged.
+- **`examples/horizon-event-receiver.ts`** — checks Content-Length and enforces the same 1 MiB cap while streaming, without retaining chunks after the limit is exceeded.
+- **`SECURITY.md`** — documents the application limit and recommends an independent reverse-proxy request-size cap.
+- **`tests/horizonEventHandler.test.ts`** — covers early rejection without body access, successful handling below the configured limit, and invalid limit configuration.
+
+
 ### 2026-12-21 — fix/idempotency-timestamp-77 (issue #77: persist Redis idempotency timestamps consistently)
 
 #### Changes

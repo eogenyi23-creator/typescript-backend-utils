@@ -75,6 +75,8 @@ export interface HorizonEventPayload {
 export interface HorizonEventHandlerConfig {
   /** HMAC-SHA256 secret shared with the relay service */
   secret: string;
+  /** Maximum raw request body size in bytes (default: 1 MiB). Oversized bodies are rejected with HTTP 413 before HMAC verification or JSON parsing. */
+  maxBodyBytes?: number;
   /** Maximum age of an event in seconds before it is rejected (default: 300) */
   maxAgeSeconds?: number;
   /**
@@ -486,6 +488,11 @@ export function createHorizonEventHandler(
     );
   }
 
+  const maxBodyBytes = config.maxBodyBytes ?? 1_048_576;
+  if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1) {
+    throw new TypeError("HorizonEventHandlerConfig.maxBodyBytes must be a positive safe integer.");
+  }
+
   const maxAge = config.maxAgeSeconds ?? 300;
   // Every age computation and idempotency-store timestamp flows through this
   // clock so boundary behaviour is testable without fake timers. The default
@@ -493,6 +500,12 @@ export function createHorizonEventHandler(
   const now = config.now ?? Date.now;
 
   return async (req, res): Promise<HorizonEventResult> => {
+    // Reject oversized bodies before HMAC verification or UTF-8/JSON parsing.
+    if (req.rawBody.length > maxBodyBytes) {
+      res.status(413).json({ error: "Payload Too Large", message: `Request body exceeds the ${maxBodyBytes}-byte limit` });
+      return { accepted: false, reason: "body_too_large" };
+    }
+
     // 1. Signature verification
     const sigHeader = req.headers["x-stellar-signature"] ?? req.headers["x-signature-sha256"];
     const signature = Array.isArray(sigHeader) ? sigHeader[0] : sigHeader ?? "";
