@@ -68,7 +68,7 @@ const SANDBOX = join(tmpdir(), `wasm-sandbox-${process.pid}`);
 const OUTPUT = join(tmpdir(), `wasm-output-${process.pid}`);
 
 function makeConfig(overrides?: Partial<WasmPipelineConfig>): WasmPipelineConfig {
-  return { sandboxDir: SANDBOX, outputDir: OUTPUT, chunkSize: 1024, ...overrides };
+  return { sandboxDir: SANDBOX, outputDir: OUTPUT, chunkSize: 4096, ...overrides };
 }
 
 /** Creates a minimal valid WASM binary with magic header + padding */
@@ -218,8 +218,8 @@ describe("processWasm", () => {
     });
 
     it("splits a large WASM file into multiple chunks", async () => {
-      await createFakeWasm("large.wasm", 5000);
-      const manifest = await processWasm("large.wasm", makeConfig({ chunkSize: 1024 }));
+      await createFakeWasm("large.wasm", 10_000);
+      const manifest = await processWasm("large.wasm", makeConfig({ chunkSize: 4096 }));
       expect(manifest.chunkCount).toBeGreaterThan(1);
       expect(manifest.integrityVerified).toBe(true);
     });
@@ -545,16 +545,68 @@ describe("processWasm — chunkSize validation", () => {
     await expect(processWasm("chunk-float.wasm", makeConfig({ chunkSize: 1.5 }))).rejects.toThrow(TypeError);
   });
 
-  it("accepts chunkSize: 1 (boundary)", async () => {
-    await createFakeWasm("chunk-one.wasm");
-    const result = await processWasm("chunk-one.wasm", makeConfig({ chunkSize: 1 }));
-    expect(result.chunkCount).toBeGreaterThan(0);
+  it("rejects pathological chunkSize values below 4096 bytes with a TypeError naming chunkSize", async () => {
+    await createFakeWasm("chunk-pathological.wasm");
+    for (const chunkSize of [1, 512, 1024, 4095]) {
+      const err = await processWasm("chunk-pathological.wasm", makeConfig({ chunkSize })).catch(
+        (e: unknown) => e
+      );
+      expect(err).toBeInstanceOf(TypeError);
+      expect((err as Error).message).toMatch(/chunkSize/);
+      expect((err as Error).message).toMatch(/at least 4096 bytes/);
+      expect((err as Error).message).toMatch(/manifest record/i);
+    }
+  });
+
+  it("accepts chunkSize: 4096 (minimum boundary)", async () => {
+    await createFakeWasm("chunk-min.wasm");
+    const result = await processWasm("chunk-min.wasm", makeConfig({ chunkSize: 4096 }));
+    expect(result.chunkCount).toBe(1);
+    expect(result.wasmMagicValid).toBe(true);
   });
 
   it("accepts chunkSize: 65536 (default value)", async () => {
     await createFakeWasm("chunk-default.wasm");
     const result = await processWasm("chunk-default.wasm", makeConfig({ chunkSize: 65_536 }));
     expect(result.wasmMagicValid).toBe(true);
+  });
+
+  it("realistic chunkSize produces one record per chunk with byte-exact chunk list", async () => {
+    const fixture = Buffer.alloc(10_000);
+    for (let i = 0; i < fixture.length; i++) fixture[i] = i % 251;
+    WASM_MAGIC.copy(fixture, 0);
+    fixture.writeUInt32LE(1, 4); // WASM version 1 (little-endian 0x01000000)
+    await writeFile(join(SANDBOX, "chunk-records.wasm"), fixture);
+
+    const manifest = await processWasm(
+      "chunk-records.wasm",
+      makeConfig({ chunkSize: 4096, writeManifest: false })
+    );
+
+    expect(manifest.chunkCount).toBe(3);
+    expect(manifest.chunks).toHaveLength(3);
+    expect(manifest.integrityVerified).toBe(true);
+    expect(manifest.sha256).toBe(expectedSha256(fixture));
+    expect(
+      manifest.chunks.map(({ index, byteOffset, byteLength }) => ({
+        index,
+        byteOffset,
+        byteLength,
+      }))
+    ).toEqual([
+      { index: 0, byteOffset: 0, byteLength: 4096 },
+      { index: 1, byteOffset: 4096, byteLength: 4096 },
+      { index: 2, byteOffset: 8192, byteLength: 1808 },
+    ]);
+    for (const chunk of manifest.chunks) {
+      expect(chunk.compressedSize).toBeGreaterThan(0);
+    }
+    const chunkBytes = Buffer.concat(
+      manifest.chunks.map((chunk) =>
+        fixture.subarray(chunk.byteOffset, chunk.byteOffset + chunk.byteLength)
+      )
+    );
+    expect(chunkBytes.equals(fixture)).toBe(true);
   });
 });
 

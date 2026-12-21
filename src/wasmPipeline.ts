@@ -39,6 +39,13 @@ const gzipAsync = promisify(gzip);
 const WASM_MAGIC = Buffer.from([0x00, 0x61, 0x73, 0x6d]);
 /** Standard WebAssembly version bytes: 0x01 0x00 0x00 0x00 */
 const WASM_VERSION = Buffer.from([0x01, 0x00, 0x00, 0x00]);
+/**
+ * Minimum allowed `chunkSize` (4 KB). Each streamed chunk produces one
+ * `WasmChunkRecord` in the manifest; tiny chunks (e.g. 1 byte) on a
+ * multi-megabyte contract would hold millions of records in memory and
+ * serialise them into the manifest JSON.
+ */
+const MIN_CHUNK_SIZE = 4096;
 
 // ---------------------------------------------------------------------------
 // WebAssembly section parser
@@ -177,8 +184,11 @@ export interface WasmPipelineConfig {
   /** Output directory for manifest JSON files */
   outputDir?: string;
   /**
-   * Chunk size in bytes (default: 64 KB). Must be a finite integer ≥ 1.
-   * Passing 0, negative, NaN, or a non-integer throws a `TypeError`.
+   * Chunk size in bytes (default: 64 KB). Must be a finite integer ≥ 4096.
+   * Passing 0, negative, NaN, a non-integer, or a value below 4096 throws a
+   * `TypeError`. Tiny chunks would create one manifest record (and one gzip
+   * call) per chunk, exploding memory use and manifest size on large WASM
+   * files for no benefit.
    */
   chunkSize?: number;
   /** Whether to validate WASM magic bytes (default: true) */
@@ -356,10 +366,17 @@ export async function processWasm(
     manifestName: manifestNameOverride,
   } = config;
 
-  // 0. Validate chunkSize — must be a finite integer ≥ 1
+  // 0. Validate chunkSize — must be a finite integer ≥ 1, and at least
+  //    MIN_CHUNK_SIZE to avoid manifest record explosion from tiny chunks.
   if (!Number.isInteger(chunkSize) || chunkSize < 1) {
     throw new TypeError(
       `WasmPipelineConfig.chunkSize must be a finite integer >= 1, got ${chunkSize}`
+    );
+  }
+  if (chunkSize < MIN_CHUNK_SIZE) {
+    throw new TypeError(
+      `WasmPipelineConfig.chunkSize must be at least ${MIN_CHUNK_SIZE} bytes, got ${chunkSize}. ` +
+      `Smaller chunks create one manifest record per chunk, exploding memory use and manifest size on large WASM files.`
     );
   }
 
