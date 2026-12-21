@@ -454,7 +454,7 @@ void handler;
 
 Hash, validate, and prepare a Soroban contract WASM before deploying. The manifest includes `wasmVersionValid`, `customSections`, `hasContractSpec`, `hasContractEnvMeta`, `hasContractMeta`, and `warnings` from the dependency-free WebAssembly section parser.
 
-**`chunkSize`** must be a finite integer ≥ 1 — passing `0`, negative, `NaN`, or a non-integer throws a `TypeError`.
+**`chunkSize`** must be a finite integer ≥ 4096 — passing fewer than `4096` bytes, `0`, negative, `NaN`, or a non-integer throws a `TypeError` naming `chunkSize`. Chunks below 4 KB would record one manifest entry (and one gzip call) per chunk, exploding memory use and manifest size on large WASM files.
 
 **`writeManifest`** (default `true`) controls whether the manifest JSON file is written. Set to `false` to skip writing (useful in tests or when you only need the in-memory manifest). The returned `WasmManifest` has a `manifestPath` field set to the absolute path of the written file, or `undefined` when no file was written.
 

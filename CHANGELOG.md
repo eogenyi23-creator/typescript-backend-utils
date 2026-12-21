@@ -9,6 +9,43 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-21 — fix/wasm-chunk-size-guard (issue #78: guard against pathological chunkSize values)
+
+#### Changes
+- **`src/wasmPipeline.ts`** — `processWasm()` now enforces a minimum `chunkSize`
+  of 4096 bytes after the existing finite-integer ≥ 1 validation. A smaller
+  value throws a `TypeError` naming `chunkSize` and explaining the
+  record-explosion trade-off: every streamed chunk produces one
+  `WasmChunkRecord`, so tiny chunks (`chunkSize: 1` on a multi-megabyte contract)
+  would hold millions of records in memory and serialise them into the manifest
+  JSON. Hashing, compression accounting, and the manifest schema are unchanged.
+- **`tests/wasmPipeline.test.ts`** — pathological values (`1`, `512`, `1024`,
+  `4095`) are rejected with a `TypeError` mentioning `chunkSize`, `4096`, and the
+  manifest record explosion; `4096` is accepted as the minimum boundary; a
+  10,000-byte fixture at the realistic `4096` chunk size produces one record per
+  chunk with byte-exact offsets/lengths and matching SHA-256. Test helper
+  default chunk size raised from `1024` to `4096`.
+- **`README.md`** and **`docs/configuration.md`** — document the 4096-byte
+  minimum and the manifest record-explosion trade-off.
+- **`docs/claims-audit.md`** — row 88 added for the minimum-chunkSize invariant.
+
+#### Verification
+```
+npm run lint              → exit 0
+npm run build             → exit 0
+npm test                  → 10 suites passed, 435 tests passed
+npm run check:examples    → exit 0
+npm run check:config-docs → all config properties documented ✓
+npm run check:publint     → exit 0
+npm run check:attw        → exit 0
+```
+
+`npm run check:readme-examples` and `npm run check:claims` fail identically on
+unmodified `main` under Windows (the scripts expect LF markers / forward-slash
+nested test paths); row 88 is not among the failing rows.
+
+Closes #78
+
 ### 2026-12-21 — fix/idempotency-timestamp-77 (issue #77: persist Redis idempotency timestamps consistently)
 
 #### Changes
