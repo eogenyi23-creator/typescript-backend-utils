@@ -9,6 +9,23 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-21 — fix/contract-cache-config-validation (issue #73: validate ContractCache config numbers)
+
+#### Changes
+- **`src/contractCache.ts`** — `ContractCache` constructor now validates numeric config fields and throws a `TypeError` naming the field and value when invalid: `maxSize` must be an integer >= 1; `redisTimeoutMs` a finite number > 0; `fallbackTtlSeconds` a finite number >= 1; `avgLedgerCloseSecs` a finite number > 0; `ledgerPollIntervalMs` a finite number >= 1. Undefined values keep their defaults. `LRUCache` constructor guard now also rejects non-finite `maxSize` values.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #73
+
 ### 2026-12-21 — fix/76-horizon-body-size-limit (issue #76: bound Horizon event request bodies)
 
 #### Changes

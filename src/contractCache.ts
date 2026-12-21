@@ -512,7 +512,7 @@ export class LRUCache<T> {
   private readonly store: Map<string, T & { expiresAt: number }> = new Map();
 
   constructor(maxSize: number) {
-    if (maxSize < 1) throw new RangeError("maxSize must be at least 1");
+    if (!Number.isFinite(maxSize) || maxSize < 1) throw new RangeError("maxSize must be at least 1");
     this.maxSize = maxSize;
   }
 
@@ -661,6 +661,61 @@ export class ContractCache {
     redis: Redis | null = null,
     ledgerTracker: LedgerSequenceTracker | null = null
   ) {
+    // Validate numeric config values up front so a bad value fails loudly
+    // instead of silently disabling LRU eviction, breaking Redis reads, or
+    // collapsing ledger-derived TTLs.
+    if (config.maxSize !== undefined) {
+      if (!Number.isInteger(config.maxSize) || config.maxSize < 1) {
+        throw new TypeError(
+          `ContractCacheConfig.maxSize must be an integer >= 1, got ${config.maxSize}`
+        );
+      }
+    }
+    if (config.redisTimeoutMs !== undefined) {
+      if (
+        typeof config.redisTimeoutMs !== "number" ||
+        !Number.isFinite(config.redisTimeoutMs) ||
+        config.redisTimeoutMs <= 0
+      ) {
+        throw new TypeError(
+          `ContractCacheConfig.redisTimeoutMs must be a finite number > 0, got ${config.redisTimeoutMs}`
+        );
+      }
+    }
+    if (config.fallbackTtlSeconds !== undefined) {
+      if (
+        typeof config.fallbackTtlSeconds !== "number" ||
+        !Number.isFinite(config.fallbackTtlSeconds) ||
+        config.fallbackTtlSeconds < 1
+      ) {
+        throw new TypeError(
+          `ContractCacheConfig.fallbackTtlSeconds must be a finite number >= 1, got ${config.fallbackTtlSeconds}`
+        );
+      }
+    }
+    if (config.avgLedgerCloseSecs !== undefined) {
+      if (
+        typeof config.avgLedgerCloseSecs !== "number" ||
+        !Number.isFinite(config.avgLedgerCloseSecs) ||
+        config.avgLedgerCloseSecs <= 0
+      ) {
+        throw new TypeError(
+          `ContractCacheConfig.avgLedgerCloseSecs must be a finite number > 0, got ${config.avgLedgerCloseSecs}`
+        );
+      }
+    }
+    if (config.ledgerPollIntervalMs !== undefined) {
+      if (
+        typeof config.ledgerPollIntervalMs !== "number" ||
+        !Number.isFinite(config.ledgerPollIntervalMs) ||
+        config.ledgerPollIntervalMs < 1
+      ) {
+        throw new TypeError(
+          `ContractCacheConfig.ledgerPollIntervalMs must be a finite number >= 1, got ${config.ledgerPollIntervalMs}`
+        );
+      }
+    }
+
     this.l1 = new LRUCache<StoredEntry<unknown> | StoredMarker>(config.maxSize ?? 500);
     this.redis = redis;
     this.redisTimeoutMs = config.redisTimeoutMs ?? 200;
