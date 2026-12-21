@@ -9,10 +9,12 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-21 — fix/contract-cache-config-validation (issue #73: validate ContractCache config numbers)
+### 2026-12-29 — fix/79-add-license-file (issue #79: add missing MIT LICENSE file)
 
 #### Changes
-- **`src/contractCache.ts`** — `ContractCache` constructor now validates numeric config fields and throws a `TypeError` naming the field and value when invalid: `maxSize` must be an integer >= 1; `redisTimeoutMs` a finite number > 0; `fallbackTtlSeconds` a finite number >= 1; `avgLedgerCloseSecs` a finite number > 0; `ledgerPollIntervalMs` a finite number >= 1. Undefined values keep their defaults. `LRUCache` constructor guard now also rejects non-finite `maxSize` values.
+- **`LICENSE`** (new) — standard MIT License text, copyright `eogenyi23-creator`. The file was missing despite `package.json` declaring `"license": "MIT"` and the README linking to it; npm auto-includes it in the tarball alongside `README.md` and `package.json`.
+- **`README.md`** — `LICENSE` added to the repository-structure tree.
+- **`docs/claims-audit.md`** — row 89 added for the LICENSE file inclusion in `npm pack`.
 
 #### Verification
 ```
@@ -22,9 +24,15 @@ npm test                 → all tests pass
 npm run check:examples   → exit 0
 npm run check:readme-examples → all snippet(s) matched ✓
 npm run check:claims     → rows validated ✓
+npm pack --dry-run       → LICENSE listed in tarball contents ✓
 ```
 
-Closes #73
+Closes #79
+
+### 2026-12-21 — fix/contract-cache-config-validation (issue #73: validate ContractCache config numbers)
+
+#### Changes
+- **`src/contractCache.ts`** — `ContractCache` constructor now validates numeric config fields and throws a `TypeError` naming the field and value when invalid: `maxSize` must be an integer >= 1; `redisTimeoutMs` a finite number > 0; `fallbackTtlSeconds` a finite number >= 1; `avgLedgerCloseSecs` a finite number > 0; `ledgerPollIntervalMs` a finite number >= 1. Undefined values keep their defaults. `LRUCache` constructor guard now also rejects non-finite `maxSize` values.
 
 ### 2026-12-21 — fix/76-horizon-body-size-limit (issue #76: bound Horizon event request bodies)
 
