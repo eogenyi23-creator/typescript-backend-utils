@@ -9,6 +9,16 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-21 — fix/75-contract-cache-observability (issue #75: expose cache events)
+
+#### Changes
+- **`src/contractCache.ts`** — added the optional synchronous `ContractCacheConfig.onCacheEvent` hook and exported `CacheEvent` union for L1/L2 hits, misses, fetches, archived results, and swallowed Redis/tracker errors. Observer exceptions are swallowed so instrumentation cannot alter cache reads or writes.
+- **`tests/contractCache.test.ts`** — covers the event paths, tracker fallback, and a throwing observer.
+- **`README.md` / `examples/contract-cache-observability.ts`** — documents and provides a type-checkable usage example.
+- **`docs/configuration.md`** — documents the new configuration option.
+
+Closes #75
+
 ### 2026-12-29 — fix/79-add-license-file (issue #79: add missing MIT LICENSE file)
 
 #### Changes

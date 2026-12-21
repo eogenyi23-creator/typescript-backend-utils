@@ -1260,3 +1260,55 @@ describe("ContractCache — CacheEntry public type", () => {
     expect(entry).toBeDefined();
   });
 });
+
+
+describe("ContractCache — observability hook (issue #75)", () => {
+  it("reports L1/L2 hits, misses, fetches, archived results and Redis errors", async () => {
+    const events: import("../src/contractCache.js").CacheEvent[] = [];
+    const onCacheEvent = (event: import("../src/contractCache.js").CacheEvent) => events.push(event);
+    const tracker = new LedgerSequenceTracker(async () => 900);
+    tracker.seed(900);
+    const redis = new MockRedis();
+    const writer = new ContractCache({ onCacheEvent }, redis as never, tracker);
+    const key = makeKey("COBS", "balance");
+    await writer.set(key, makeEntry("cached"));
+    await writer.get(key);
+    expect(events.map(e => e.type)).toContain("l1-hit");
+
+    events.length = 0;
+    const reader = new ContractCache({ onCacheEvent }, redis as never, tracker);
+    await reader.get(key);
+    expect(events.map(e => e.type)).toEqual(["l2-hit"]);
+
+    events.length = 0;
+    const misses = new ContractCache({ onCacheEvent }, null, tracker);
+    await misses.getOrFetch(makeKey("COBS", "fresh"), async () => makeEntry("fresh"));
+    expect(events.map(e => e.type)).toEqual(["miss", "miss", "fetch"]);
+
+    events.length = 0;
+    const archived = new ContractCache({ onCacheEvent }, null, tracker);
+    await archived.set(makeKey("COBS", "archived"), makeEntry("old", { liveUntilLedgerSeq: 0 }));
+    await archived.get(makeKey("COBS", "archived"));
+    expect(events.map(e => e.type)).toContain("archived-result");
+
+    events.length = 0;
+    const down = new MockRedis();
+    down.setError(true);
+    await new ContractCache({ onCacheEvent }, down as never, tracker).get(makeKey("COBS", "redis-error"));
+    expect(events.map(e => e.type)).toEqual(["redis-error", "miss"]);
+  });
+
+  it("reports tracker errors and swallows exceptions thrown by the observer", async () => {
+    const events: import("../src/contractCache.js").CacheEvent[] = [];
+    const tracker = new LedgerSequenceTracker(async () => { throw new Error("tracker unavailable"); });
+    const cache = new ContractCache({ onCacheEvent: event => { events.push(event); } }, null, tracker);
+    const key = makeKey("COBS", "tracker");
+    await cache.set(key, makeEntry("value"));
+    await cache.get(key);
+    expect(events.map(e => e.type)).toContain("tracker-error");
+
+    const throwing = new ContractCache({ onCacheEvent: () => { throw new Error("observer failed"); } });
+    await expect(throwing.set(key, makeEntry("ok"))).resolves.toBeUndefined();
+    await expect(throwing.get<string>(key)).resolves.toMatchObject({ value: "ok" });
+  });
+});
