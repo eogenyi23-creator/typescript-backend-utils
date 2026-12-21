@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Advisory)
+    url: https://github.com/eogenyi23-creator/typescript-backend-utils/security/advisories/new
+    about: Do not report security vulnerabilities via public GitHub issues. Open a private security advisory (see SECURITY.md).

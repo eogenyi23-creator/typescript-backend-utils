@@ -9,6 +9,17 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-21 — docs/85-coc-and-templates (issue #85: add CODE_OF_CONDUCT.md and GitHub issue/PR templates)
+
+#### Changes
+- **`CODE_OF_CONDUCT.md`** (new) — added Contributor Covenant v2.1 Code of Conduct with maintainer enforcement contact and pointer to `SECURITY.md` for security advisories.
+- **`.github/ISSUE_TEMPLATE/`** (new) — added `bug_report.md`, `feature_request.md`, and `config.yml` (`blank_issues_enabled: false` with security advisory contact link), prompting for file + symbol evidence, expected vs actual behaviour, reproduction, out-of-scope, acceptance criteria, and claims-audit impact.
+- **`.github/PULL_REQUEST_TEMPLATE.md`** (new) — added PR checklist covering the `CONTRIBUTING.md` verification commands plus prompts for tests, `docs/claims-audit.md` rows, and `CHANGELOG.md` entries.
+- **`CONTRIBUTING.md` / `README.md`** — linked `CODE_OF_CONDUCT.md` and referenced the issue/PR templates in `CONTRIBUTING.md`; updated the repository-structure tree in `README.md`.
+- **`tests/communityTemplates.test.ts` / `docs/claims-audit.md`** — added unit tests verifying the governance files, templates, and `CONTRIBUTING.md` links, plus row 90 in `docs/claims-audit.md`.
+
+Closes #85
+
 ### 2026-12-21 — fix/75-contract-cache-observability (issue #75: expose cache events)
 
 #### Changes

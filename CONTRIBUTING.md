@@ -6,6 +6,12 @@ This project provides TypeScript utilities for Stellar and Soroban backend devel
 
 ---
 
+## Code of Conduct
+
+Participation in this project is governed by our [Code of Conduct](CODE_OF_CONDUCT.md). By contributing, reporting issues, or participating in discussions, you agree to abide by its terms.
+
+---
+
 ## Local Development Setup
 
 ### Prerequisites
@@ -122,11 +128,25 @@ deliberate: this package is ESM-only. `node16 from CJS` consumers will need a dy
 
 ---
 
+## Issue and pull request templates
+
+Use the repository templates when opening issues or pull requests:
+
+- **Bug reports:** [`.github/ISSUE_TEMPLATE/bug_report.md`](.github/ISSUE_TEMPLATE/bug_report.md)
+- **Feature requests:** [`.github/ISSUE_TEMPLATE/feature_request.md`](.github/ISSUE_TEMPLATE/feature_request.md)
+- **Issue template configuration:** [`.github/ISSUE_TEMPLATE/config.yml`](.github/ISSUE_TEMPLATE/config.yml) disables blank issues and routes security vulnerabilities to [SECURITY.md](SECURITY.md)
+- **Pull requests:** [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md)
+
+Every issue should include codebase evidence (`file + symbol`), expected vs actual behaviour, reproduction steps, out-of-scope boundaries, acceptance criteria, and any `docs/claims-audit.md` or documentation impact.
+
+---
+
 ## Pull request process
 
 1. Create a focused branch from `main`.
 2. Add or update tests for any behaviour change.
-3. Run the full check sequence before opening a PR:
+3. Update `docs/claims-audit.md` for new or changed factual claims, and add a short dated entry under `[Unreleased]` in `CHANGELOG.md`.
+4. Run the full check sequence before opening a PR:
    ```bash
    npm run lint
    npm run build
@@ -138,7 +158,7 @@ deliberate: this package is ESM-only. `node16 from CJS` consumers will need a dy
    npm run check:publint
    npm run check:attw
    ```
-4. Open a PR targeting `main` and ensure CI passes.
+5. Open a PR targeting `main` using [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md), complete the checklist, and ensure CI passes.
 
 ---
 

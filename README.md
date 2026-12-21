@@ -532,6 +532,7 @@ typescript-backend-utils/
 │   ├── horizonEventHandler.test.ts
 │   ├── wasmPipeline.test.ts
 │   ├── packageIntegrity.test.ts # LICENSE file existence and content (issue #79)
+│   ├── communityTemplates.test.ts  # CODE_OF_CONDUCT, issue/PR templates, and CONTRIBUTING links (issue #85)
 │   ├── harnessHelpers.test.ts # Unit tests for the pure testnet-harness helpers
 │   ├── adapters/
 │   │   ├── express.test.ts
@@ -552,10 +553,17 @@ typescript-backend-utils/
 │   ├── sequence-numbers.md     # Why concurrent submission from one account fails, and the two fixes
 │   ├── testnet.md              # Harness prerequisites and usage
 │   └── testnet-run.md          # Recorded output of the last full harness run
-├── .github/workflows/
-│   ├── ci.yml                  # Build, lint, unit + integration tests, doc checks
-│   └── publish.yml             # npm publish workflow
+├── .github/
+│   ├── ISSUE_TEMPLATE/
+│   │   ├── bug_report.md       # Evidence-driven bug report template
+│   │   ├── config.yml          # Disables blank issues; links private security advisories
+│   │   └── feature_request.md  # Evidence-driven feature request template
+│   ├── PULL_REQUEST_TEMPLATE.md  # PR checklist (CONTRIBUTING checks, tests, claims-audit, CHANGELOG)
+│   └── workflows/
+│       ├── ci.yml              # Build, lint, unit + integration tests, doc checks
+│       └── publish.yml         # npm publish workflow
 ├── CHANGELOG.md                # Keep-a-Changelog history; every PR adds an [Unreleased] entry
+├── CODE_OF_CONDUCT.md          # Contributor Covenant v2.1 Code of Conduct
 ├── CONTRIBUTING.md             # Setup, check sequence, PR process
 ├── LICENSE                     # MIT License text
 ├── SECURITY.md                 # Threat model and vulnerability reporting
