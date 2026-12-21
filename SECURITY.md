@@ -94,6 +94,7 @@ resolvable source address.
   comparison. Never compare signatures with `===`. A header that passes a character-count
   check but is not hex (for example 64 multi-byte characters) is rejected with 401 — it
   cannot reach `timingSafeEqual` with mismatched byte lengths and crash the request.
+- Request-body limit: `maxBodyBytes` defaults to 1 MiB and oversized requests receive HTTP 413 before signature verification or JSON parsing. Set a lower limit when your relay payloads are smaller. Configure the reverse proxy/load balancer in front of this handler to enforce its own request-body cap as well; do not rely on the application limit as the only ingress control. The Node HTTP receiver example also stops buffering once its 1 MiB cap is exceeded.
 - Replay protection: payloads older than `maxAgeSeconds` (default 300 s) or more than
   60 s in the future are rejected with 400. Adjust `maxAgeSeconds` based on your clock
   skew tolerance.

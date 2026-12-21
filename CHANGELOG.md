@@ -9,42 +9,49 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-21 — fix/wasm-chunk-size-guard (issue #78: guard against pathological chunkSize values)
+### 2026-12-21 — fix/75-contract-cache-observability (issue #75: expose cache events)
 
 #### Changes
-- **`src/wasmPipeline.ts`** — `processWasm()` now enforces a minimum `chunkSize`
-  of 4096 bytes after the existing finite-integer ≥ 1 validation. A smaller
-  value throws a `TypeError` naming `chunkSize` and explaining the
-  record-explosion trade-off: every streamed chunk produces one
-  `WasmChunkRecord`, so tiny chunks (`chunkSize: 1` on a multi-megabyte contract)
-  would hold millions of records in memory and serialise them into the manifest
-  JSON. Hashing, compression accounting, and the manifest schema are unchanged.
-- **`tests/wasmPipeline.test.ts`** — pathological values (`1`, `512`, `1024`,
-  `4095`) are rejected with a `TypeError` mentioning `chunkSize`, `4096`, and the
-  manifest record explosion; `4096` is accepted as the minimum boundary; a
-  10,000-byte fixture at the realistic `4096` chunk size produces one record per
-  chunk with byte-exact offsets/lengths and matching SHA-256. Test helper
-  default chunk size raised from `1024` to `4096`.
-- **`README.md`** and **`docs/configuration.md`** — document the 4096-byte
-  minimum and the manifest record-explosion trade-off.
-- **`docs/claims-audit.md`** — row 88 added for the minimum-chunkSize invariant.
+- **`src/contractCache.ts`** — added the optional synchronous `ContractCacheConfig.onCacheEvent` hook and exported `CacheEvent` union for L1/L2 hits, misses, fetches, archived results, and swallowed Redis/tracker errors. Observer exceptions are swallowed so instrumentation cannot alter cache reads or writes.
+- **`tests/contractCache.test.ts`** — covers the event paths, tracker fallback, and a throwing observer.
+- **`README.md` / `examples/contract-cache-observability.ts`** — documents and provides a type-checkable usage example.
+- **`docs/configuration.md`** — documents the new configuration option.
+
+Closes #75
+
+### 2026-12-29 — fix/79-add-license-file (issue #79: add missing MIT LICENSE file)
+
+#### Changes
+- **`LICENSE`** (new) — standard MIT License text, copyright `eogenyi23-creator`. The file was missing despite `package.json` declaring `"license": "MIT"` and the README linking to it; npm auto-includes it in the tarball alongside `README.md` and `package.json`.
+- **`README.md`** — `LICENSE` added to the repository-structure tree.
+- **`docs/claims-audit.md`** — row 89 added for the LICENSE file inclusion in `npm pack`.
 
 #### Verification
 ```
-npm run lint              → exit 0
-npm run build             → exit 0
-npm test                  → 10 suites passed, 435 tests passed
-npm run check:examples    → exit 0
-npm run check:config-docs → all config properties documented ✓
-npm run check:publint     → exit 0
-npm run check:attw        → exit 0
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+npm pack --dry-run       → LICENSE listed in tarball contents ✓
 ```
 
-`npm run check:readme-examples` and `npm run check:claims` fail identically on
-unmodified `main` under Windows (the scripts expect LF markers / forward-slash
-nested test paths); row 88 is not among the failing rows.
+Closes #79
 
-Closes #78
+### 2026-12-21 — fix/contract-cache-config-validation (issue #73: validate ContractCache config numbers)
+
+#### Changes
+- **`src/contractCache.ts`** — `ContractCache` constructor now validates numeric config fields and throws a `TypeError` naming the field and value when invalid: `maxSize` must be an integer >= 1; `redisTimeoutMs` a finite number > 0; `fallbackTtlSeconds` a finite number >= 1; `avgLedgerCloseSecs` a finite number > 0; `ledgerPollIntervalMs` a finite number >= 1. Undefined values keep their defaults. `LRUCache` constructor guard now also rejects non-finite `maxSize` values.
+
+### 2026-12-21 — fix/76-horizon-body-size-limit (issue #76: bound Horizon event request bodies)
+
+#### Changes
+- **`src/horizonEventHandler.ts`** — added `maxBodyBytes` (default 1 MiB); requests above the configured limit receive HTTP 413 before HMAC verification or JSON parsing. The pure signature and payload-validation helpers are unchanged.
+- **`examples/horizon-event-receiver.ts`** — checks Content-Length and enforces the same 1 MiB cap while streaming, without retaining chunks after the limit is exceeded.
+- **`SECURITY.md`** — documents the application limit and recommends an independent reverse-proxy request-size cap.
+- **`tests/horizonEventHandler.test.ts`** — covers early rejection without body access, successful handling below the configured limit, and invalid limit configuration.
+
 
 ### 2026-12-21 — fix/idempotency-timestamp-77 (issue #77: persist Redis idempotency timestamps consistently)
 

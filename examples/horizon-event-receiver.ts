@@ -15,6 +15,7 @@ import { HorizonEventHandler } from 'soroban-ts-sdk';
 
 const SECRET = process.env['HORIZON_WEBHOOK_SECRET'] ?? 'dev-secret';
 const PORT = Number(process.env['PORT'] ?? 3000);
+const MAX_BODY_BYTES = 1_048_576;
 
 const handler = HorizonEventHandler.create({
   secret: SECRET,
@@ -26,12 +27,31 @@ const handler = HorizonEventHandler.create({
 });
 
 /** Reads all chunks from an IncomingMessage and returns them as a Buffer. */
-async function readBody(req: IncomingMessage): Promise<Buffer> {
+async function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
-    req.on('data', (chunk: Buffer) => chunks.push(chunk));
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    let totalBytes = 0;
+    let tooLarge = false;
+
+    req.on('data', (chunk: Buffer) => {
+      if (tooLarge) return;
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        tooLarge = true;
+        chunks.length = 0;
+        reject(new Error('request_body_too_large'));
+        // Keep consuming the request stream without retaining additional data.
+        req.resume();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (!tooLarge) resolve(Buffer.concat(chunks, totalBytes));
+    });
+    req.on('error', (err) => {
+      if (!tooLarge) reject(err);
+    });
   });
 }
 
@@ -41,10 +61,21 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
     return;
   }
 
+  const contentLength = Number(req.headers['content-length'] ?? 0);
+  if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+    res.writeHead(413).end('Payload Too Large');
+    req.resume();
+    return;
+  }
+
   let rawBody: Buffer;
   try {
-    rawBody = await readBody(req);
-  } catch {
+    rawBody = await readBody(req, MAX_BODY_BYTES);
+  } catch (err) {
+    if (err instanceof Error && err.message === 'request_body_too_large') {
+      res.writeHead(413).end('Payload Too Large');
+      return;
+    }
     res.writeHead(400).end('Bad Request');
     return;
   }
