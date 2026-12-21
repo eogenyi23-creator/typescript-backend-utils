@@ -9,6 +9,13 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-21 — fix/idempotency-timestamp-77 (issue #77: persist Redis idempotency timestamps consistently)
+
+#### Changes
+- **`src/horizonEventHandler.ts`** — `RedisIdempotencyStore.mark()` now stores
+  the event timestamp as `String(ts)`, matching `hasAndMark()` while preserving
+  the existing Redis key layout and `SET EX NX` options.
+
 ### 2026-12-28 — fix/reject-empty-secret-54 (issue #54: reject empty secret and remove dev-secret fallback)
 
 #### Changes
