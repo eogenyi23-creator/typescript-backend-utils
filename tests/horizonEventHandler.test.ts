@@ -213,6 +213,43 @@ describe("createHorizonEventHandler", () => {
     queue = new HorizonEventQueue();
   });
 
+  describe("request body size limit (issue #76)", () => {
+    it("returns 413 before touching the body for a request above the configured limit", async () => {
+      const handler = createHorizonEventHandler({ secret: TEST_SECRET, maxBodyBytes: 16 }, idempotency, queue);
+      const rawBody = new Proxy(Buffer.alloc(17), {
+        get(target, property) {
+          if (property === "length") return Reflect.get(target, property, target);
+          throw new Error("body must not be read after the size check");
+        },
+      }) as Buffer;
+      const res = new MockResponse();
+      const result = await handler({
+        rawBody,
+        headers: { "x-stellar-signature": "unused" },
+      }, res);
+      expect(res.statusCode).toBe(413);
+      expect(result).toEqual({ accepted: false, reason: "body_too_large" });
+      expect(queue.length).toBe(0);
+    });
+
+    it("accepts a correctly signed body just under the configured limit", async () => {
+      const payload = makePayload({ data: { note: "x".repeat(900) } });
+      const req = makeRequest(payload);
+      expect(req.rawBody.length).toBeLessThan(1024);
+      const handler = createHorizonEventHandler({ secret: TEST_SECRET, maxBodyBytes: 1024 }, idempotency, queue);
+      const res = new MockResponse();
+      const result = await handler(req, res);
+      expect(res.statusCode).toBe(202);
+      expect(result.accepted).toBe(true);
+      expect(queue.length).toBe(1);
+    });
+
+    it("rejects invalid maxBodyBytes configuration", () => {
+      expect(() => createHorizonEventHandler({ secret: TEST_SECRET, maxBodyBytes: 0 })).toThrow(/maxBodyBytes/);
+      expect(() => createHorizonEventHandler({ secret: TEST_SECRET, maxBodyBytes: 1.5 })).toThrow(/maxBodyBytes/);
+    });
+  });
+
   describe("successful acceptance", () => {
     it("returns 202 for a valid Stellar payment event", async () => {
       const handler = createHorizonEventHandler({ secret: TEST_SECRET }, idempotency, queue);
