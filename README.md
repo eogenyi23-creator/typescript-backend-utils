@@ -166,6 +166,30 @@ const balance = await cache.getOrFetch(
 void balance;
 ```
 
+#### Cache observability
+
+`ContractCacheConfig.onCacheEvent` is an optional synchronous hook for cache hits, misses,
+fetches, archived results, and swallowed Redis/tracker errors. Every event includes the
+encoded cache key; error events also include the original error. Exceptions thrown by the
+observer are swallowed so instrumentation cannot change cache behaviour.
+
+<!-- example: contract-cache-observability -->
+```typescript
+import { ContractCache } from 'soroban-ts-sdk';
+
+const cache = new ContractCache({
+  onCacheEvent(event) {
+    if (event.type === 'redis-error' || event.type === 'tracker-error') {
+      console.warn('Contract cache dependency error', event.type, event.key, event.error);
+      return;
+    }
+    console.debug('Contract cache event', event.type, event.key);
+  },
+});
+
+void cache;
+```
+
 #### Return shapes from `get()` and `getOrFetch()`
 
 `get()` returns `CacheEntry<T> | ArchivedEntryResult | NotFoundResult | undefined`:

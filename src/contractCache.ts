@@ -134,6 +134,15 @@ export interface ContractStateKey {
   storageKey: string;
 }
 
+/** Typed events emitted by ContractCache for optional observability. */
+export type CacheEvent =
+  | { type: "l1-hit"; key: string }
+  | { type: "l2-hit"; key: string }
+  | { type: "miss"; key: string }
+  | { type: "fetch"; key: string }
+  | { type: "archived-result"; key: string }
+  | { type: "redis-error"; key: string; error: unknown }
+  | { type: "tracker-error"; key: string; error: unknown };
 export interface ContractCacheConfig {
   /** Maximum number of entries in the L1 LRU cache (default: 500) */
   maxSize?: number;
@@ -190,6 +199,8 @@ export interface ContractCacheConfig {
    * not supported in Redis Cluster deployments.
    */
   keyPrefix?: string;
+  /** Optional synchronous observer; exceptions thrown by it are swallowed. */
+  onCacheEvent?: (event: CacheEvent) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -653,6 +664,7 @@ export class ContractCache {
   private readonly avgLedgerCloseSecs: number;
   private readonly notFoundTtl: number;
   private readonly keyPrefix: string;
+  private readonly onCacheEvent?: (event: CacheEvent) => void;
   private readonly stampede: StampedeLock;
   readonly ledgerTracker: LedgerSequenceTracker | null;
 
@@ -723,8 +735,13 @@ export class ContractCache {
     this.avgLedgerCloseSecs = config.avgLedgerCloseSecs ?? 5;
     this.notFoundTtl = config.notFoundTtlSeconds ?? 0;
     this.keyPrefix = config.keyPrefix ?? "soroban:";
+    this.onCacheEvent = config.onCacheEvent;
     this.stampede = new StampedeLock();
     this.ledgerTracker = ledgerTracker;
+  }
+
+  private _emitCacheEvent(event: CacheEvent): void {
+    try { this.onCacheEvent?.(event); } catch { /* Observability must not affect cache behaviour. */ }
   }
 
   // ---------------------------------------------------------------------------
@@ -740,14 +757,15 @@ export class ContractCache {
    *   - `"unknown"` — no ledger tracker, fall back to wall-clock TTL
    */
   private async _checkLiveness(
-    entry: StoredEntry<unknown>
+    entry: StoredEntry<unknown>, cacheKey: string
   ): Promise<"live" | "archived" | "expired" | "unknown"> {
     if (!this.ledgerTracker) return "unknown";
 
     let currentLedger: number;
     try {
       currentLedger = await this.ledgerTracker.current();
-    } catch {
+    } catch (error) {
+      this._emitCacheEvent({ type: "tracker-error", key: cacheKey, error });
       // Network unavailable — fall back to wall-clock TTL
       return "unknown";
     }
@@ -817,11 +835,13 @@ export class ContractCache {
     if (l1Raw !== undefined) {
       // Not-found marker
       if ("notFound" in l1Raw) {
+        this._emitCacheEvent({ type: "l1-hit", key: cacheKey });
         return { entryArchived: false, notFound: true };
       }
       const l1Entry = l1Raw as StoredEntry<T>;
-      const liveness = await this._checkLiveness(l1Entry);
+      const liveness = await this._checkLiveness(l1Entry, cacheKey);
       if (liveness === "archived") {
+        this._emitCacheEvent({ type: "archived-result", key: cacheKey });
         this.l1.delete(cacheKey);
         return {
           entryArchived: true,
@@ -836,6 +856,7 @@ export class ContractCache {
         return undefined;
       }
       // "live" or "unknown" (wall-clock TTL still valid) → serve from cache
+      this._emitCacheEvent({ type: "l1-hit", key: cacheKey });
       return {
         entryArchived: false,
         value: l1Entry.value,
@@ -850,9 +871,10 @@ export class ContractCache {
         const raw = await this._redisGetWithTimeout(cacheKey);
         if (raw !== null && raw !== undefined) {
           const stored = deserializeCacheValue<StoredEntry<T> & { wallClockTtl: number }>(raw);
-          const liveness = await this._checkLiveness(stored);
+          const liveness = await this._checkLiveness(stored, cacheKey);
           if (liveness === "archived") {
-            void this._redisWithTimeout(() => this.redis!.del(cacheKey)).catch(() => {});
+            this._emitCacheEvent({ type: "archived-result", key: cacheKey });
+            void this._redisWithTimeout(() => this.redis!.del(cacheKey)).catch((error: unknown) => this._emitCacheEvent({ type: "redis-error", key: cacheKey, error }));
             return {
               entryArchived: true,
               liveUntilLedgerSeq: stored.liveUntilLedgerSeq,
@@ -862,10 +884,11 @@ export class ContractCache {
             };
           }
           if (liveness === "expired") {
-            void this._redisWithTimeout(() => this.redis!.del(cacheKey)).catch(() => {});
+            void this._redisWithTimeout(() => this.redis!.del(cacheKey)).catch((error: unknown) => this._emitCacheEvent({ type: "redis-error", key: cacheKey, error }));
             return undefined;
           }
           // Back-fill L1
+          this._emitCacheEvent({ type: "l2-hit", key: cacheKey });
           const entry: StoredEntry<T> = {
             value: stored.value,
             liveUntilLedgerSeq: stored.liveUntilLedgerSeq,
@@ -880,11 +903,13 @@ export class ContractCache {
             durability: entry.durability,
           } satisfies CacheEntry<T>;
         }
-      } catch {
+      } catch (error) {
+        this._emitCacheEvent({ type: "redis-error", key: cacheKey, error });
         // Redis unavailable — degrade gracefully
       }
     }
 
+    this._emitCacheEvent({ type: "miss", key: cacheKey });
     return undefined;
   }
 
@@ -946,6 +971,7 @@ export class ContractCache {
           throw err;
         }
         // Other Redis errors are non-fatal; L1 is the local source of truth.
+        this._emitCacheEvent({ type: "redis-error", key: cacheKey, error: err });
       }
     }
   }
@@ -957,7 +983,7 @@ export class ContractCache {
     if (this.redis) {
       try {
         await this._redisWithTimeout(() => this.redis!.del(cacheKey));
-      } catch { /* non-fatal */ }
+      } catch (error) { this._emitCacheEvent({ type: "redis-error", key: cacheKey, error }); }
     }
   }
 
@@ -1013,7 +1039,8 @@ export class ContractCache {
         await this._redisWithTimeout(() => this.redis!.unlink(...toDelete));
         redisRemoved = toDelete.length;
       }
-    } catch {
+    } catch (error) {
+      this._emitCacheEvent({ type: "redis-error", key: contractPrefix, error });
       // Redis failure is non-fatal — L1 has already been cleared.
     }
 
@@ -1062,6 +1089,7 @@ export class ContractCache {
       const rechecked = await this.get<T>(key);
       if (rechecked !== undefined) return rechecked;
 
+      this._emitCacheEvent({ type: "fetch", key: cacheKey });
       const entry = await fetch();
 
       // Handle not-found result from fetch
@@ -1086,6 +1114,7 @@ export class ContractCache {
         entry.fetchedAtLedger > entry.liveUntilLedgerSeq;
 
       if (isNotLive && entry.durability === "persistent") {
+        this._emitCacheEvent({ type: "archived-result", key: cacheKey });
         // Store the archived entry so a later get() can return ArchivedEntryResult
         // instead of a plain miss.  set() handles liveUntilLedgerSeq === 0 for
         // persistent entries by using the fallback TTL.
