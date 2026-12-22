@@ -376,7 +376,7 @@ export async function processWasm(
   if (chunkSize < MIN_CHUNK_SIZE) {
     throw new TypeError(
       `WasmPipelineConfig.chunkSize must be at least ${MIN_CHUNK_SIZE} bytes, got ${chunkSize}. ` +
-      `Smaller chunks create one manifest record per chunk, exploding memory use and manifest size on large WASM files.`
+        `Smaller chunks create one manifest record per chunk, exploding memory use and manifest size on large WASM files.`
     );
   }
 
@@ -426,7 +426,12 @@ export async function processWasm(
 
       const index = chunks.length;
       const chunkByteOffset = byteOffset;
-      chunks.push({ index, byteOffset: chunkByteOffset, byteLength: chunk.length, compressedSize: 0 });
+      chunks.push({
+        index,
+        byteOffset: chunkByteOffset,
+        byteLength: chunk.length,
+        compressedSize: 0,
+      });
       byteOffset += chunk.length;
 
       stream.pause();
@@ -443,8 +448,13 @@ export async function processWasm(
         });
     });
 
-    stream.on("error", (err) => { streamError = err; rejectStream(err); });
-    stream.on("end", () => { lastGzipPromise.then(() => resolveStream()).catch(rejectStream); });
+    stream.on("error", (err) => {
+      streamError = err;
+      rejectStream(err);
+    });
+    stream.on("end", () => {
+      lastGzipPromise.then(() => resolveStream()).catch(rejectStream);
+    });
   });
 
   const sha256 = hash.digest("hex");
@@ -489,8 +499,7 @@ export async function processWasm(
   };
 
   if (writeManifest) {
-    const resolvedManifestName =
-      manifestNameOverride ?? `${fileName}.${Date.now()}.manifest.json`;
+    const resolvedManifestName = manifestNameOverride ?? `${fileName}.${Date.now()}.manifest.json`;
     const manifestFilePath = join(outputDir, resolvedManifestName);
     await writeFile(manifestFilePath, JSON.stringify(manifest, null, 2), "utf8");
     manifest.manifestPath = manifestFilePath;
@@ -572,7 +581,7 @@ export class WasmPipeline {
     if (!header.equals(WASM_MAGIC)) {
       throw new Error(
         `Invalid WASM file "${filePath}": expected magic bytes \\0asm (0x00 0x61 0x73 0x6d), ` +
-        `got 0x${header.toString("hex").toUpperCase()}`
+          `got 0x${header.toString("hex").toUpperCase()}`
       );
     }
 

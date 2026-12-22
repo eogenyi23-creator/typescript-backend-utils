@@ -104,7 +104,7 @@ export function validateTierName(tier: string): void {
   if (!SAFE_TIER_RE.test(tier)) {
     throw new TypeError(
       `RpcRateLimiter: tier name "${tier}" contains characters that are not safe for use ` +
-      `in HTTP headers or Redis keys. Use only letters, digits, "_", "-", ".", or "/".`
+        `in HTTP headers or Redis keys. Use only letters, digits, "_", "-", ".", or "/".`
     );
   }
 }
@@ -331,10 +331,10 @@ function resolveIdentifier(
       _trustProxyLeftmostWarned = true;
       console.warn(
         "[RpcRateLimiter] trustProxy: true resolves the client IP from the leftmost " +
-        "(client-supplied) X-Forwarded-For entry, which is spoofable — a caller can send " +
-        "a fresh fake address per request to get a fresh rate-limit bucket. " +
-        "Set trustedProxyHops to the number of trusted reverse proxies in front of this " +
-        "service to select the proxy-appended entry instead."
+          "(client-supplied) X-Forwarded-For entry, which is spoofable — a caller can send " +
+          "a fresh fake address per request to get a fresh rate-limit bucket. " +
+          "Set trustedProxyHops to the number of trusted reverse proxies in front of this " +
+          "service to select the proxy-appended entry instead."
       );
     }
     const list = parseForwardedFor(req.headers["x-forwarded-for"]);
@@ -456,11 +456,17 @@ export function createRpcRateLimiter(
   validateTierName(tier);
 
   const builtIn = (TIER_CONFIGS as Record<string, RpcRateLimiterConfig | undefined>)[tier];
-  if (!builtIn && (!config || config.maxTokens === undefined || config.refillRate === undefined || config.windowSeconds === undefined)) {
+  if (
+    !builtIn &&
+    (!config ||
+      config.maxTokens === undefined ||
+      config.refillRate === undefined ||
+      config.windowSeconds === undefined)
+  ) {
     throw new TypeError(
       `RpcRateLimiter: tier "${tier}" is not a built-in tier ('public' or 'authenticated'). ` +
-      `Supply a full config override with maxTokens, refillRate, and windowSeconds. ` +
-      `If you meant a built-in tier, check the tier name for typos.`
+        `Supply a full config override with maxTokens, refillRate, and windowSeconds. ` +
+        `If you meant a built-in tier, check the tier name for typos.`
     );
   }
 
@@ -505,7 +511,7 @@ export function createRpcRateLimiter(
         _unknownIdentifierWarned = true;
         console.warn(
           `[RpcRateLimiter:${endpoint}] Client IP could not be resolved; all such requests share the "unknown" bucket. ` +
-          `Set onUnknownIdentifier: "reject" to respond 429 instead, or ensure a trusted proxy sets the source address.`
+            `Set onUnknownIdentifier: "reject" to respond 429 instead, or ensure a trusted proxy sets the source address.`
         );
       }
       identifier = "unknown";
@@ -516,7 +522,11 @@ export function createRpcRateLimiter(
     const bucketKey = `rl:${endpoint}:${tier}:${identifier}`;
 
     try {
-      const { allowed, remaining, retryAfter } = await runTokenBucket(redis, bucketKey, resolvedConfig);
+      const { allowed, remaining, retryAfter } = await runTokenBucket(
+        redis,
+        bucketKey,
+        resolvedConfig
+      );
 
       res.setHeader("X-RateLimit-Limit", resolvedConfig.maxTokens);
       res.setHeader("X-RateLimit-Remaining", remaining);

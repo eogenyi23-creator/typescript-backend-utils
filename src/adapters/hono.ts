@@ -24,7 +24,7 @@ export interface HonoContext {
   /** Hono's next() — call it to pass control to the next handler. */
 }
 
-// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+ 
 export interface HonoResponse {
   // Hono responses are plain Response objects; we type this opaquely.
   // The index signature allows test doubles and real Hono Responses alike.
