@@ -16,8 +16,6 @@ import {
   HorizonEventQueue,
   HorizonEventPayload,
   HorizonEventRequest,
-  HorizonEventResponse,
-  IdempotencyStore,
 } from "../src/horizonEventHandler.js";
 
 // ---------------------------------------------------------------------------
@@ -37,7 +35,11 @@ function makePayload(overrides?: Partial<HorizonEventPayload>): HorizonEventPayl
   };
 }
 
-function makeRequest(payload: HorizonEventPayload, secret = TEST_SECRET, overrides?: Partial<HorizonEventRequest>): HorizonEventRequest {
+function makeRequest(
+  payload: HorizonEventPayload,
+  secret = TEST_SECRET,
+  overrides?: Partial<HorizonEventRequest>
+): HorizonEventRequest {
   const rawBody = Buffer.from(JSON.stringify(payload), "utf8");
   return {
     rawBody,
@@ -50,10 +52,19 @@ class MockResponse {
   statusCode = 200;
   body: unknown = null;
   headers: Record<string, string> = {};
-  status(code: number): this { this.statusCode = code; return this; }
-  json(b: unknown): void { this.body = b; }
-  end(b?: string): void { this.body = b; }
-  setHeader(name: string, value: string | number): void { this.headers[name] = String(value); }
+  status(code: number): this {
+    this.statusCode = code;
+    return this;
+  }
+  json(b: unknown): void {
+    this.body = b;
+  }
+  end(b?: string): void {
+    this.body = b;
+  }
+  setHeader(name: string, value: string | number): void {
+    this.headers[name] = String(value);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -124,7 +135,9 @@ describe("verifyHorizonSignature", () => {
     const sig = "é".repeat(64);
     expect(sig).toHaveLength(64);
     let result: boolean | undefined;
-    expect(() => { result = verifyHorizonSignature(TEST_SECRET, body, sig); }).not.toThrow();
+    expect(() => {
+      result = verifyHorizonSignature(TEST_SECRET, body, sig);
+    }).not.toThrow();
     expect(result).toBe(false);
   });
 
@@ -215,18 +228,25 @@ describe("createHorizonEventHandler", () => {
 
   describe("request body size limit (issue #76)", () => {
     it("returns 413 before touching the body for a request above the configured limit", async () => {
-      const handler = createHorizonEventHandler({ secret: TEST_SECRET, maxBodyBytes: 16 }, idempotency, queue);
+      const handler = createHorizonEventHandler(
+        { secret: TEST_SECRET, maxBodyBytes: 16 },
+        idempotency,
+        queue
+      );
       const rawBody = new Proxy(Buffer.alloc(17), {
         get(target, property) {
           if (property === "length") return Reflect.get(target, property, target);
           throw new Error("body must not be read after the size check");
         },
-      }) as Buffer;
+      });
       const res = new MockResponse();
-      const result = await handler({
-        rawBody,
-        headers: { "x-stellar-signature": "unused" },
-      }, res);
+      const result = await handler(
+        {
+          rawBody,
+          headers: { "x-stellar-signature": "unused" },
+        },
+        res
+      );
       expect(res.statusCode).toBe(413);
       expect(result).toEqual({ accepted: false, reason: "body_too_large" });
       expect(queue.length).toBe(0);
@@ -236,7 +256,11 @@ describe("createHorizonEventHandler", () => {
       const payload = makePayload({ data: { note: "x".repeat(900) } });
       const req = makeRequest(payload);
       expect(req.rawBody.length).toBeLessThan(1024);
-      const handler = createHorizonEventHandler({ secret: TEST_SECRET, maxBodyBytes: 1024 }, idempotency, queue);
+      const handler = createHorizonEventHandler(
+        { secret: TEST_SECRET, maxBodyBytes: 1024 },
+        idempotency,
+        queue
+      );
       const res = new MockResponse();
       const result = await handler(req, res);
       expect(res.statusCode).toBe(202);
@@ -245,8 +269,12 @@ describe("createHorizonEventHandler", () => {
     });
 
     it("rejects invalid maxBodyBytes configuration", () => {
-      expect(() => createHorizonEventHandler({ secret: TEST_SECRET, maxBodyBytes: 0 })).toThrow(/maxBodyBytes/);
-      expect(() => createHorizonEventHandler({ secret: TEST_SECRET, maxBodyBytes: 1.5 })).toThrow(/maxBodyBytes/);
+      expect(() => createHorizonEventHandler({ secret: TEST_SECRET, maxBodyBytes: 0 })).toThrow(
+        /maxBodyBytes/
+      );
+      expect(() => createHorizonEventHandler({ secret: TEST_SECRET, maxBodyBytes: 1.5 })).toThrow(
+        /maxBodyBytes/
+      );
     });
   });
 
@@ -272,8 +300,14 @@ describe("createHorizonEventHandler", () => {
     it("calls onEvent callback with the verified Stellar event", async () => {
       let received: HorizonEventPayload | null = null;
       const handler = createHorizonEventHandler(
-        { secret: TEST_SECRET, onEvent: (p) => { received = p; } },
-        idempotency, queue
+        {
+          secret: TEST_SECRET,
+          onEvent: (p) => {
+            received = p;
+          },
+        },
+        idempotency,
+        queue
       );
       const payload = makePayload();
       await handler(makeRequest(payload), new MockResponse());
@@ -286,7 +320,10 @@ describe("createHorizonEventHandler", () => {
     it("returns 401 for missing signature", async () => {
       const handler = createHorizonEventHandler({ secret: TEST_SECRET }, idempotency, queue);
       const payload = makePayload();
-      const req: HorizonEventRequest = { rawBody: Buffer.from(JSON.stringify(payload)), headers: {} };
+      const req: HorizonEventRequest = {
+        rawBody: Buffer.from(JSON.stringify(payload)),
+        headers: {},
+      };
       const result = await handler(req, new MockResponse());
       expect(result.reason).toBe("invalid_signature");
     });
@@ -485,7 +522,12 @@ describe("createHorizonEventHandler", () => {
 
     it("returns 400 when payload data field is an array", async () => {
       const handler = createHorizonEventHandler({ secret: TEST_SECRET }, idempotency, queue);
-      const badPayload = { id: "evt-2", timestamp: Math.floor(Date.now() / 1000), type: "payment", data: [1, 2, 3] };
+      const badPayload = {
+        id: "evt-2",
+        timestamp: Math.floor(Date.now() / 1000),
+        type: "payment",
+        data: [1, 2, 3],
+      };
       const rawBody = Buffer.from(JSON.stringify(badPayload));
       const req: HorizonEventRequest = {
         rawBody,
@@ -501,7 +543,11 @@ describe("createHorizonEventHandler", () => {
   describe("HorizonEventQueue", () => {
     it("peek() returns all enqueued events", async () => {
       const q = new HorizonEventQueue();
-      const h = createHorizonEventHandler({ secret: TEST_SECRET }, new HorizonIdempotencyStore(), q);
+      const h = createHorizonEventHandler(
+        { secret: TEST_SECRET },
+        new HorizonIdempotencyStore(),
+        q
+      );
       const p1 = makePayload({ id: "q-evt-1" });
       const p2 = makePayload({ id: "q-evt-2" });
       await h(makeRequest(p1), new MockResponse());
@@ -537,7 +583,8 @@ describe("createHorizonEventHandler — injectable clock (now option)", () => {
   it("accepts an event whose age is exactly maxAgeSeconds (boundary)", async () => {
     const handler = createHorizonEventHandler(
       { secret: TEST_SECRET, maxAgeSeconds: 300, now: () => FIXED_NOW_MS },
-      new HorizonIdempotencyStore(), new HorizonEventQueue()
+      new HorizonIdempotencyStore(),
+      new HorizonEventQueue()
     );
     const payload = makePayload({ timestamp: FIXED_NOW_SEC - 300 });
     const res = new MockResponse();
@@ -550,7 +597,8 @@ describe("createHorizonEventHandler — injectable clock (now option)", () => {
   it("rejects an event whose age is maxAgeSeconds + 1", async () => {
     const handler = createHorizonEventHandler(
       { secret: TEST_SECRET, maxAgeSeconds: 300, now: () => FIXED_NOW_MS },
-      new HorizonIdempotencyStore(), new HorizonEventQueue()
+      new HorizonIdempotencyStore(),
+      new HorizonEventQueue()
     );
     const payload = makePayload({ timestamp: FIXED_NOW_SEC - 301 });
     const res = new MockResponse();
@@ -563,7 +611,8 @@ describe("createHorizonEventHandler — injectable clock (now option)", () => {
   it("accepts an event whose timestamp is exactly 60 s in the future (skew boundary)", async () => {
     const handler = createHorizonEventHandler(
       { secret: TEST_SECRET, maxAgeSeconds: 300, now: () => FIXED_NOW_MS },
-      new HorizonIdempotencyStore(), new HorizonEventQueue()
+      new HorizonIdempotencyStore(),
+      new HorizonEventQueue()
     );
     const payload = makePayload({ timestamp: FIXED_NOW_SEC + 60 });
     const res = new MockResponse();
@@ -576,7 +625,8 @@ describe("createHorizonEventHandler — injectable clock (now option)", () => {
   it("rejects an event whose timestamp is 61 s in the future", async () => {
     const handler = createHorizonEventHandler(
       { secret: TEST_SECRET, maxAgeSeconds: 300, now: () => FIXED_NOW_MS },
-      new HorizonIdempotencyStore(), new HorizonEventQueue()
+      new HorizonIdempotencyStore(),
+      new HorizonEventQueue()
     );
     const payload = makePayload({ timestamp: FIXED_NOW_SEC + 61 });
     const res = new MockResponse();
@@ -597,7 +647,8 @@ describe("createHorizonEventHandler — injectable clock (now option)", () => {
     const store = new TimestampCapturingStore();
     const handler = createHorizonEventHandler(
       { secret: TEST_SECRET, now: () => FIXED_NOW_MS },
-      store, new HorizonEventQueue()
+      store,
+      new HorizonEventQueue()
     );
     // Payload timestamp deliberately differs from the clock to prove the
     // handler hands the store the clock-derived value, not the payload's.
@@ -609,16 +660,25 @@ describe("createHorizonEventHandler — injectable clock (now option)", () => {
   it("passes the clock-derived timestamp to the Redis idempotency store", async () => {
     const setCalls: Array<{ key: string; value: string; ttl: number }> = [];
     const mockRedis = {
-      async set(key: string, value: string, _ex: "EX", ttl: number, _nx: "NX"): Promise<string | null> {
+      async set(
+        key: string,
+        value: string,
+        _ex: "EX",
+        ttl: number,
+        _nx: "NX"
+      ): Promise<string | null> {
         setCalls.push({ key, value, ttl });
         return "OK";
       },
-      async exists(): Promise<number> { return 0; },
+      async exists(): Promise<number> {
+        return 0;
+      },
     };
     const store = new RedisIdempotencyStore(mockRedis as never);
     const handler = createHorizonEventHandler(
       { secret: TEST_SECRET, now: () => FIXED_NOW_MS },
-      store, new HorizonEventQueue()
+      store,
+      new HorizonEventQueue()
     );
     const payload = makePayload({ timestamp: FIXED_NOW_SEC - 10 });
     await handler(makeRequest(payload), new MockResponse());
@@ -629,7 +689,8 @@ describe("createHorizonEventHandler — injectable clock (now option)", () => {
   it("accepts a current-timestamp event when now is not supplied (default clock)", async () => {
     const handler = createHorizonEventHandler(
       { secret: TEST_SECRET, maxAgeSeconds: 300 },
-      new HorizonIdempotencyStore(), new HorizonEventQueue()
+      new HorizonIdempotencyStore(),
+      new HorizonEventQueue()
     );
     const payload = makePayload({ timestamp: Math.floor(Date.now() / 1000) });
     const res = new MockResponse();
@@ -658,7 +719,8 @@ describe("RedisIdempotencyStore", () => {
         nx: "NX"
       ): Promise<string | null> {
         setCalls.push([key, value, ex, _ttl, nx]);
-        void ex; void nx;
+        void ex;
+        void nx;
         if (store.has(key)) return null; // NX: key already exists
         store.set(key, value);
         return "OK";
@@ -744,7 +806,9 @@ describe("HorizonEventQueue — opt-in and bounded (issue #50)", () => {
     const handler = createHorizonEventHandler(
       {
         secret: TEST_SECRET,
-        onEvent: () => { onEventCount++; },
+        onEvent: () => {
+          onEventCount++;
+        },
       },
       idempotency
       // no queue
@@ -931,7 +995,9 @@ describe("HorizonEventQueue — constructor option validation (issue #50)", () =
 
   it("throws TypeError for an unknown overflow mode", () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    expect(() => new HorizonEventQueue({ maxLength: 2, overflow: "block" as any })).toThrow(/overflow/);
+    expect(() => new HorizonEventQueue({ maxLength: 2, overflow: "block" as any })).toThrow(
+      /overflow/
+    );
   });
 
   it("accepts maxLength: 1 (boundary) and both overflow modes", () => {
@@ -958,8 +1024,12 @@ describe("onEvent failure reporting and delivery semantics (issue #53)", () => {
     const handler = createHorizonEventHandler(
       {
         secret: TEST_SECRET,
-        onEvent: () => { throw new Error("sync boom"); },
-        onError: (err, p) => { seen.push({ err, payload: p }); },
+        onEvent: () => {
+          throw new Error("sync boom");
+        },
+        onError: (err, p) => {
+          seen.push({ err, payload: p });
+        },
       },
       new HorizonIdempotencyStore()
     );
@@ -978,8 +1048,12 @@ describe("onEvent failure reporting and delivery semantics (issue #53)", () => {
     const handler = createHorizonEventHandler(
       {
         secret: TEST_SECRET,
-        onEvent: async () => { throw new Error("async boom"); },
-        onError: (err, p) => { seen.push({ err, payload: p }); },
+        onEvent: async () => {
+          throw new Error("async boom");
+        },
+        onError: (err, p) => {
+          seen.push({ err, payload: p });
+        },
       },
       new HorizonIdempotencyStore()
     );
@@ -998,8 +1072,12 @@ describe("onEvent failure reporting and delivery semantics (issue #53)", () => {
     const handler = createHorizonEventHandler(
       {
         secret: TEST_SECRET,
-        onEvent: () => { throw new Error("onEvent boom"); },
-        onError: () => { throw new Error("observer boom"); },
+        onEvent: () => {
+          throw new Error("onEvent boom");
+        },
+        onError: () => {
+          throw new Error("observer boom");
+        },
       },
       new HorizonIdempotencyStore()
     );
@@ -1018,7 +1096,9 @@ describe("onEvent failure reporting and delivery semantics (issue #53)", () => {
       const handler = createHorizonEventHandler(
         {
           secret: TEST_SECRET,
-          onEvent: async () => { throw new Error("unreported boom"); },
+          onEvent: async () => {
+            throw new Error("unreported boom");
+          },
         },
         new HorizonIdempotencyStore()
       );
@@ -1043,8 +1123,12 @@ describe("onEvent failure reporting and delivery semantics (issue #53)", () => {
     const handler = createHorizonEventHandler(
       {
         secret: TEST_SECRET,
-        onEvent: () => { throw new Error("boom before processing"); },
-        onError: () => { /* recorded */ },
+        onEvent: () => {
+          throw new Error("boom before processing");
+        },
+        onError: () => {
+          /* recorded */
+        },
       },
       store
     );

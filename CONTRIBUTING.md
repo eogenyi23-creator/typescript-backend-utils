@@ -45,7 +45,11 @@ Participation in this project is governed by our [Code of Conduct](CODE_OF_CONDU
 npm run lint
 ```
 
-This runs `tsc --noEmit` over `src/`. There is no separate ESLint config.
+This runs `tsc --noEmit` and ESLint over `src/` and `tests/`. Use `npm run typecheck` to run only the TypeScript compiler check. Use `npm run lint:fix` to auto-fix ESLint violations, and `npm run format` to run Prettier.
+
+The ESLint flat config (`eslint.config.js`) uses `@typescript-eslint/recommendedTypeChecked` with a small justified rule set. Each rule has a one-line justification comment in the config file. `eslint-config-prettier` disables formatting rules so ESLint and Prettier never conflict.
+
+`.prettierrc` matches the dominant existing style in `src/`: double quotes, `es5` trailing commas, 100-character print width.
 
 ### Unit tests
 
@@ -59,7 +63,10 @@ Runs all tests in `tests/` except `tests/integration/`. No Redis required.
 npm run test:coverage
 ```
 
-Same, with a coverage report.
+Same, with a coverage report. Coverage thresholds are enforced per file in
+`jest.config.js`. Thresholds are **ratchets**: raise them when coverage improves,
+never lower them. When adding a new code path, add a test that covers it and
+raise the floor if it goes up.
 
 ### Integration tests (Redis required)
 

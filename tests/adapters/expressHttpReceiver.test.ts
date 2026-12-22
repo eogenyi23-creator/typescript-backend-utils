@@ -29,7 +29,9 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
   });
 }
 
-function startReceiver(handler: HorizonEventHandler): Promise<{ port: number; close: () => Promise<void> }> {
+function startReceiver(
+  handler: HorizonEventHandler
+): Promise<{ port: number; close: () => Promise<void> }> {
   return new Promise((resolve, reject) => {
     const srv = createServer(async (req: IncomingMessage, res: ServerResponse) => {
       if (req.method !== "POST" || req.url !== "/horizon/events") {
@@ -47,7 +49,10 @@ function startReceiver(handler: HorizonEventHandler): Promise<{ port: number; cl
 
       let statusCode = 200;
       const responseAdapter = {
-        status(code: number) { statusCode = code; return responseAdapter; },
+        status(code: number) {
+          statusCode = code;
+          return responseAdapter;
+        },
         json(body: unknown) {
           res.writeHead(statusCode, { "Content-Type": "application/json" });
           res.end(JSON.stringify(body));
@@ -59,7 +64,7 @@ function startReceiver(handler: HorizonEventHandler): Promise<{ port: number; cl
       };
 
       await handler.middleware()(
-        { rawBody, headers: req.headers as Record<string, string | string[] | undefined> },
+        { rawBody, headers: req.headers },
         responseAdapter
       );
     });

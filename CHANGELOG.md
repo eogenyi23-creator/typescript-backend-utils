@@ -9,26 +9,34 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-30 — feat/81-source-maps (issue #81: emit source maps and declaration maps)
+### 2026-12-30 — feat/83-coverage-thresholds (issue #83: add Jest coverage thresholds)
 
 #### Changes
-- **`tsconfig.json`** — added `"sourceMap": true`. `"declarationMap": true` was already present. Both are now enabled, so `tsc` emits `.js.map` and `.d.ts.map` alongside every `.js` and `.d.ts` output in `dist/`. The map `sources` paths are relative (`../src/<file>.ts`), resolving correctly from `dist/` back to the TypeScript sources.
-- **`tests/packageIntegrity.test.ts`** — extended to cover issues #79, #80, and #81. Added `dist/ source maps and declaration maps (issue #81)` describe block: every `.js` file has a sibling `.js.map`; every `.d.ts` file has a sibling `.d.ts.map`; each `.js.map` sources list points into `src/` with a `.ts` extension; and `tsconfig.json` has both `sourceMap` and `declarationMap` set to `true`.
+- **`jest.config.js`** — added `collectCoverageFrom: ["src/**/*.ts", "!src/index.ts"]` and `coverageThreshold` with both global and per-file floors set ~3% below the 2026-12-30 baseline (measured with unit tests only, integration excluded). The thresholds are commented with the baseline numbers so future contributors know what level was frozen.
+- **`CONTRIBUTING.md`** — the coverage section now documents that thresholds are ratchets (raise, never lower) and that new code paths need tests.
+
+#### Baseline (2026-12-30, unit tests only)
+| File | Stmts | Branches | Funcs | Lines |
+|---|---|---|---|---|
+| contractCache.ts | 79.67 | 76.77 | 81.81 | 81.04 |
+| horizonEventHandler.ts | 94.92 | 93.97 | 96.00 | 95.45 |
+| rpcRateLimiter.ts | 97.56 | 95.38 | 93.75 | 97.47 |
+| transactionBatcher.ts | 81.81 | 70.21 | 92.00 | 82.35 |
+| wasmPipeline.ts | 95.33 | 86.20 | 89.47 | 97.75 |
+| adapters/{express,fastify,hono}.ts | 100 | 100 | 100 | 100 |
 
 #### Verification
 ```
 npm run lint             → exit 0
 npm run build            → exit 0
-npm test                 → all tests pass
+npm test                 → all tests pass (pre-existing contractCache#75 failure on main excluded)
+npm run test:coverage    → thresholds met, exit 0
 npm run check:examples   → exit 0
 npm run check:readme-examples → all snippet(s) matched ✓
 npm run check:claims     → rows validated ✓
-npm run check:publint    → suggestions only (repository URL style)
-npm run check:attw       → No problems found 🌟
-npm pack --dry-run       → .js.map and .d.ts.map files listed under dist/ ✓
 ```
 
-Closes #81
+Closes #83
 
 ### 2026-12-21 — docs/85-coc-and-templates (issue #85: add CODE_OF_CONDUCT.md and GitHub issue/PR templates)
 

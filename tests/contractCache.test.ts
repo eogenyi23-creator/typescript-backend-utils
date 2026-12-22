@@ -16,12 +16,10 @@ import {
   ContractCache,
   LedgerSequenceTracker,
   encodeContractKey,
-  escapeRedisGlob,
   serializeCacheValue,
   deserializeCacheValue,
   ContractStateKey,
   SorobanEntryResult,
-  ContractCacheConfig,
   ArchivedEntryResult,
   CacheEntry,
 } from "../src/contractCache.js";
@@ -59,8 +57,12 @@ class MockRedis {
   private latencyMs = 0;
   private shouldError = false;
 
-  setLatency(ms: number): void { this.latencyMs = ms; }
-  setError(error: boolean): void { this.shouldError = error; }
+  setLatency(ms: number): void {
+    this.latencyMs = ms;
+  }
+  setError(error: boolean): void {
+    this.shouldError = error;
+  }
 
   private async delay(): Promise<void> {
     if (this.latencyMs > 0) await new Promise((r) => setTimeout(r, this.latencyMs));
@@ -71,7 +73,10 @@ class MockRedis {
     if (this.shouldError) throw new Error("Redis connection error");
     const entry = this.store.get(key);
     if (!entry) return null;
-    if (Date.now() > entry.expiresAt) { this.store.delete(key); return null; }
+    if (Date.now() > entry.expiresAt) {
+      this.store.delete(key);
+      return null;
+    }
     return entry.value;
   }
 
@@ -90,21 +95,38 @@ class MockRedis {
     return existed ? 1 : 0;
   }
 
-  async scan(cursor: string, _matchKw: string, pattern: string, _countKw: string, count: number): Promise<[string, string[]]> {
+  async scan(
+    cursor: string,
+    _matchKw: string,
+    pattern: string,
+    _countKw: string,
+    count: number
+  ): Promise<[string, string[]]> {
     await this.delay();
     if (this.shouldError) throw new Error("Redis connection error");
     // Simple non-cursor mock: return all matching keys on cursor "0", then "0" to signal done
     if (cursor !== "0") return ["0", []];
-    const glob = pattern.replace(/\\\*/g, "\x00").replace(/\\\?/g, "\x01").replace(/\*/, ".*").replace(/\?/, ".").replace(/\x00/g, "*").replace(/\x01/g, "?");
+    const _glob = pattern
+      .replace(/\\\*/g, "\x00")
+      .replace(/\\\?/g, "\x01")
+      .replace(/\*/, ".*")
+      .replace(/\?/, ".")
+      .replace(/\x00/g, "*")
+      .replace(/\x01/g, "?");
     // For tests: convert Redis glob to a regex. Simplified: only handle '*' wildcard
     const regexPattern = pattern
-      .replace(/\\\[/g, "\x02").replace(/\\\]/g, "\x03")
-      .replace(/\\\*/g, "\x04").replace(/\\\?/g, "\x05")
+      .replace(/\\\[/g, "\x02")
+      .replace(/\\\]/g, "\x03")
+      .replace(/\\\*/g, "\x04")
+      .replace(/\\\?/g, "\x05")
       .replace(/\\\\/g, "\x06")
       .replace(/[.*+^${}()|[\]\\]/g, "\\$&")
-      .replace(/\*/g, ".*").replace(/\?/g, ".")
-      .replace(/\x02/g, "\\[").replace(/\x03/g, "\\]")
-      .replace(/\x04/g, "\\*").replace(/\x05/g, "\\?")
+      .replace(/\*/g, ".*")
+      .replace(/\?/g, ".")
+      .replace(/\x02/g, "\\[")
+      .replace(/\x03/g, "\\]")
+      .replace(/\x04/g, "\\*")
+      .replace(/\x05/g, "\\?")
       .replace(/\x06/g, "\\\\");
     const re = new RegExp(`^${regexPattern}$`);
     const allKeys = Array.from(this.store.keys()).filter((k) => re.test(k));
@@ -117,7 +139,10 @@ class MockRedis {
     if (this.shouldError) throw new Error("Redis connection error");
     let count = 0;
     for (const key of keys) {
-      if (this.store.has(key)) { this.store.delete(key); count++; }
+      if (this.store.has(key)) {
+        this.store.delete(key);
+        count++;
+      }
     }
     return count;
   }
@@ -251,7 +276,13 @@ describe("LedgerSequenceTracker", () => {
 
   it("caches the sequence within pollIntervalMs", async () => {
     let calls = 0;
-    const tracker = new LedgerSequenceTracker(async () => { calls++; return 100 + calls; }, { pollIntervalMs: 500 });
+    const tracker = new LedgerSequenceTracker(
+      async () => {
+        calls++;
+        return 100 + calls;
+      },
+      { pollIntervalMs: 500 }
+    );
     const first = await tracker.current();
     const second = await tracker.current();
     expect(calls).toBe(1);
@@ -280,14 +311,18 @@ describe("LedgerSequenceTracker", () => {
   });
 
   it("seed() sets the sequence without a network call", async () => {
-    const tracker = new LedgerSequenceTracker(async () => { throw new Error("should not fetch"); });
+    const tracker = new LedgerSequenceTracker(async () => {
+      throw new Error("should not fetch");
+    });
     tracker.seed(9999);
     expect(await tracker.current()).toBe(9999);
     expect(tracker.lastKnown).toBe(9999);
   });
 
   it("falls back gracefully when fetch throws", async () => {
-    const tracker = new LedgerSequenceTracker(async () => { throw new Error("RPC down"); });
+    const tracker = new LedgerSequenceTracker(async () => {
+      throw new Error("RPC down");
+    });
     await expect(tracker.current()).rejects.toThrow("RPC down");
   });
 
@@ -300,14 +335,19 @@ describe("LedgerSequenceTracker", () => {
     // The tracker must end up at 200, not 150.
     let resolveFirst!: (n: number) => void;
     let calls = 0;
-    const tracker = new LedgerSequenceTracker(async () => {
-      calls++;
-      if (calls === 1) {
-        // First call: stalls until we manually resolve it
-        return new Promise<number>((r) => { resolveFirst = r; });
-      }
-      return 150; // second call returns a lower value
-    }, { pollIntervalMs: 0 });
+    const tracker = new LedgerSequenceTracker(
+      async () => {
+        calls++;
+        if (calls === 1) {
+          // First call: stalls until we manually resolve it
+          return new Promise<number>((r) => {
+            resolveFirst = r;
+          });
+        }
+        return 150; // second call returns a lower value
+      },
+      { pollIntervalMs: 0 }
+    );
 
     // Kick off the first fetch (inflight)
     const p1 = tracker.current();
@@ -350,7 +390,9 @@ describe("LedgerSequenceTracker", () => {
     tracker.seed(300); // same value — still accepted; lastFetchedAt updated
 
     expect(tracker.lastKnown).toBe(300);
-    expect((tracker as unknown as { lastFetchedAt: number }).lastFetchedAt).toBeGreaterThan(timestampAfter300);
+    expect((tracker as unknown as { lastFetchedAt: number }).lastFetchedAt).toBeGreaterThan(
+      timestampAfter300
+    );
   });
 });
 
@@ -389,7 +431,10 @@ describe("ContractCache — basic get/set", () => {
   });
 
   it("seeds the ledger tracker with fetchedAtLedger on set", async () => {
-    await cache.set(makeKey("CA", "k"), makeEntry("v", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 950 }));
+    await cache.set(
+      makeKey("CA", "k"),
+      makeEntry("v", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 950 })
+    );
     expect(tracker.lastKnown).toBe(950);
   });
 
@@ -408,11 +453,14 @@ describe("ContractCache — basic get/set", () => {
     const c = new ContractCache({ maxSize: 100, avgLedgerCloseSecs: 5 }, null, advancedTracker);
 
     // Store a persistent entry that is currently live at ledger 900 (expires at 1000)
-    await c.set(makeKey("CSTALE", "k"), makeEntry("value", {
-      liveUntilLedgerSeq: 1000,
-      durability: "persistent",
-      fetchedAtLedger: 900,
-    }));
+    await c.set(
+      makeKey("CSTALE", "k"),
+      makeEntry("value", {
+        liveUntilLedgerSeq: 1000,
+        durability: "persistent",
+        fetchedAtLedger: 900,
+      })
+    );
 
     // Advance tracker to 1100 — entry is now expired
     advancedTracker.seed(1100);
@@ -420,11 +468,14 @@ describe("ContractCache — basic get/set", () => {
 
     // Simulate a stale set() call with fetchedAtLedger=800. seed(800) must be
     // ignored since 800 < 1100.
-    await c.set(makeKey("COTHER", "k2"), makeEntry("stale", {
-      liveUntilLedgerSeq: 1000,
-      durability: "persistent",
-      fetchedAtLedger: 800,
-    }));
+    await c.set(
+      makeKey("COTHER", "k2"),
+      makeEntry("stale", {
+        liveUntilLedgerSeq: 1000,
+        durability: "persistent",
+        fetchedAtLedger: 800,
+      })
+    );
 
     // Tracker must remain at 1100, not fall to 800
     expect(advancedTracker.lastKnown).toBe(1100);
@@ -446,7 +497,10 @@ describe("ContractCache — ledger-sequence expiry mid-session", () => {
     tracker.seed(900);
     const cache = new ContractCache({}, null, tracker);
 
-    await cache.set(makeKey(), makeEntry("alive", { liveUntilLedgerSeq: 950, fetchedAtLedger: 900 }));
+    await cache.set(
+      makeKey(),
+      makeEntry("alive", { liveUntilLedgerSeq: 950, fetchedAtLedger: 900 })
+    );
     const result = await cache.get(makeKey());
     expect(result).not.toBeUndefined();
     // Live entries come back as the public CacheEntry shape.
@@ -463,11 +517,14 @@ describe("ContractCache — ledger-sequence expiry mid-session", () => {
     const tracker = new LedgerSequenceTracker(async () => currentLedger, { pollIntervalMs: 0 });
     const cache = new ContractCache({}, null, tracker);
 
-    await cache.set(makeKey(), makeEntry("temp-value", {
-      liveUntilLedgerSeq: 910,
-      durability: "temporary",
-      fetchedAtLedger: 900,
-    }));
+    await cache.set(
+      makeKey(),
+      makeEntry("temp-value", {
+        liveUntilLedgerSeq: 910,
+        durability: "temporary",
+        fetchedAtLedger: 900,
+      })
+    );
 
     // Advance ledger past expiry
     currentLedger = 911;
@@ -482,11 +539,14 @@ describe("ContractCache — ledger-sequence expiry mid-session", () => {
     const cache = new ContractCache({}, null, tracker);
 
     const key = makeKey("CPERSIST", "state");
-    await cache.set(key, makeEntry("persist-value", {
-      liveUntilLedgerSeq: 910,
-      durability: "persistent",
-      fetchedAtLedger: 900,
-    }));
+    await cache.set(
+      key,
+      makeEntry("persist-value", {
+        liveUntilLedgerSeq: 910,
+        durability: "persistent",
+        fetchedAtLedger: 900,
+      })
+    );
 
     // Advance ledger past expiry
     currentLedger = 920;
@@ -494,7 +554,11 @@ describe("ContractCache — ledger-sequence expiry mid-session", () => {
     const result = await cache.get(key);
     expect(result).not.toBeUndefined();
     expect((result as { entryArchived: boolean }).entryArchived).toBe(true);
-    const archived = result as { entryArchived: true; liveUntilLedgerSeq: number; durability: string };
+    const archived = result as {
+      entryArchived: true;
+      liveUntilLedgerSeq: number;
+      durability: string;
+    };
     expect(archived.liveUntilLedgerSeq).toBe(910);
     expect(archived.durability).toBe("persistent");
   });
@@ -504,11 +568,14 @@ describe("ContractCache — ledger-sequence expiry mid-session", () => {
     tracker.seed(900);
     const cache = new ContractCache({}, null, tracker);
 
-    await cache.set(makeKey(), makeEntry("value", {
-      liveUntilLedgerSeq: 0,  // RPC signals entry is not live
-      durability: "persistent",
-      fetchedAtLedger: 900,
-    }));
+    await cache.set(
+      makeKey(),
+      makeEntry("value", {
+        liveUntilLedgerSeq: 0, // RPC signals entry is not live
+        durability: "persistent",
+        fetchedAtLedger: 900,
+      })
+    );
 
     const result = await cache.get(makeKey());
     expect((result as { entryArchived: boolean }).entryArchived).toBe(true);
@@ -519,7 +586,10 @@ describe("ContractCache — ledger-sequence expiry mid-session", () => {
     const tracker = new LedgerSequenceTracker(async () => currentLedger, { pollIntervalMs: 0 });
     const cache = new ContractCache({}, null, tracker);
 
-    await cache.set(makeKey(), makeEntry("v", { liveUntilLedgerSeq: 910, durability: "persistent", fetchedAtLedger: 900 }));
+    await cache.set(
+      makeKey(),
+      makeEntry("v", { liveUntilLedgerSeq: 910, durability: "persistent", fetchedAtLedger: 900 })
+    );
     expect(cache.l1Size).toBe(1);
 
     currentLedger = 920;
@@ -539,16 +609,19 @@ describe("ContractCache — persistent vs temporary durability", () => {
     const tracker = new LedgerSequenceTracker(async () => ledger, { pollIntervalMs: 0 });
     const cache = new ContractCache({}, null, tracker);
 
-    await cache.set(makeKey(), makeEntry("data", {
-      liveUntilLedgerSeq: 600,
-      durability: "persistent",
-      fetchedAtLedger: 500,
-    }));
+    await cache.set(
+      makeKey(),
+      makeEntry("data", {
+        liveUntilLedgerSeq: 600,
+        durability: "persistent",
+        fetchedAtLedger: 500,
+      })
+    );
 
     // Still live — public CacheEntry shape with the live discriminant
     ledger = 599;
     let result = await cache.get(makeKey());
-    let live = result!;
+    const live = result!;
     if (live.entryArchived) throw new Error("expected a live CacheEntry");
     if ("notFound" in live) throw new Error("expected a live CacheEntry");
     expect(live.value).toBe("data");
@@ -564,11 +637,14 @@ describe("ContractCache — persistent vs temporary durability", () => {
     const tracker = new LedgerSequenceTracker(async () => ledger, { pollIntervalMs: 0 });
     const cache = new ContractCache({}, null, tracker);
 
-    await cache.set(makeKey(), makeEntry("tmp", {
-      liveUntilLedgerSeq: 600,
-      durability: "temporary",
-      fetchedAtLedger: 500,
-    }));
+    await cache.set(
+      makeKey(),
+      makeEntry("tmp", {
+        liveUntilLedgerSeq: 600,
+        durability: "temporary",
+        fetchedAtLedger: 500,
+      })
+    );
 
     ledger = 601;
     const result = await cache.get(makeKey());
@@ -580,11 +656,14 @@ describe("ContractCache — persistent vs temporary durability", () => {
     const tracker = new LedgerSequenceTracker(async () => ledger, { pollIntervalMs: 0 });
     const cache = new ContractCache({}, null, tracker);
 
-    await cache.set(makeKey(), makeEntry("tmp", {
-      liveUntilLedgerSeq: 550,
-      durability: "temporary",
-      fetchedAtLedger: 500,
-    }));
+    await cache.set(
+      makeKey(),
+      makeEntry("tmp", {
+        liveUntilLedgerSeq: 550,
+        durability: "temporary",
+        fetchedAtLedger: 500,
+      })
+    );
 
     ledger = 10_000; // far in the future
     const result = await cache.get(makeKey());
@@ -640,11 +719,14 @@ describe("ContractCache — getOrFetch", () => {
     const cache = new ContractCache({}, null, tracker);
 
     // Populate cache while still live
-    await cache.set(makeKey(), makeEntry("v", {
-      liveUntilLedgerSeq: 910,
-      durability: "persistent",
-      fetchedAtLedger: 900,
-    }));
+    await cache.set(
+      makeKey(),
+      makeEntry("v", {
+        liveUntilLedgerSeq: 910,
+        durability: "persistent",
+        fetchedAtLedger: 900,
+      })
+    );
 
     // Advance ledger past expiry
     ledger = 920;
@@ -666,9 +748,18 @@ describe("ContractCache — getOrFetch", () => {
     const cache = new ContractCache({}, null, tracker);
     let fetchCount = 0;
 
-    await cache.getOrFetch(makeKey(), async () => { fetchCount++; return makeEntry("v", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }); });
-    await cache.getOrFetch(makeKey(), async () => { fetchCount++; return makeEntry("v", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }); });
-    await cache.getOrFetch(makeKey(), async () => { fetchCount++; return makeEntry("v", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }); });
+    await cache.getOrFetch(makeKey(), async () => {
+      fetchCount++;
+      return makeEntry("v", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 });
+    });
+    await cache.getOrFetch(makeKey(), async () => {
+      fetchCount++;
+      return makeEntry("v", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 });
+    });
+    await cache.getOrFetch(makeKey(), async () => {
+      fetchCount++;
+      return makeEntry("v", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 });
+    });
 
     expect(fetchCount).toBe(1);
   });
@@ -838,7 +929,11 @@ describe("ContractCache — Redis integration", () => {
     redis = new MockRedis();
     tracker = new LedgerSequenceTracker(async () => 900);
     tracker.seed(900);
-    cache = new ContractCache({ maxSize: 100, redisTimeoutMs: 200, avgLedgerCloseSecs: 5 }, redis as never, tracker);
+    cache = new ContractCache(
+      { maxSize: 100, redisTimeoutMs: 200, avgLedgerCloseSecs: 5 },
+      redis as never,
+      tracker
+    );
   });
 
   it("serves from L1 without hitting Redis on hot read", async () => {
@@ -986,7 +1081,9 @@ describe("serializeCacheValue / deserializeCacheValue", () => {
   it("throws a TypeError naming the cache key for an unserialisable value (function)", () => {
     const value = { fn: () => "nope" };
     expect(() => serializeCacheValue(value, "soroban:CXXX:balance")).toThrow(TypeError);
-    expect(() => serializeCacheValue(value, "soroban:CXXX:balance")).toThrow(/soroban:CXXX:balance/);
+    expect(() => serializeCacheValue(value, "soroban:CXXX:balance")).toThrow(
+      /soroban:CXXX:balance/
+    );
   });
 
   it("throws a TypeError naming the cache key for a circular structure", () => {
@@ -1064,7 +1161,10 @@ describe("ContractCache — BigInt/Uint8Array/Date value types", () => {
       hash: new Uint8Array([0x01, 0x02, 0x03]),
       createdAt: new Date("2026-03-15T00:00:00.000Z"),
     };
-    await cacheWithRedis.set(key, makeEntry(value, { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }));
+    await cacheWithRedis.set(
+      key,
+      makeEntry(value, { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 })
+    );
 
     // Clear L1, force read from Redis
     cacheWithRedis.clearL1();
@@ -1214,7 +1314,10 @@ describe("ContractCache — CacheEntry public type", () => {
     tracker.seed(900);
     const cache = new ContractCache({}, null, tracker);
 
-    await cache.set(makeKey("CPUB", "k"), makeEntry("hello", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }));
+    await cache.set(
+      makeKey("CPUB", "k"),
+      makeEntry("hello", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 })
+    );
     const result = await cache.get<string>(makeKey("CPUB", "k"));
 
     expect(result).not.toBeUndefined();
@@ -1241,7 +1344,10 @@ describe("ContractCache — CacheEntry public type", () => {
       return `live:${r.value}`;
     }
 
-    await cache.set(makeKey("CDISC", "k"), makeEntry("world", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }));
+    await cache.set(
+      makeKey("CDISC", "k"),
+      makeEntry("world", { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 })
+    );
     expect(await narrow(makeKey("CDISC", "k"))).toBe("live:world");
     expect(await narrow(makeKey("CDISC", "miss"))).toBe("miss");
   });
@@ -1251,8 +1357,11 @@ describe("ContractCache — CacheEntry public type", () => {
     tracker.seed(900);
     const cache = new ContractCache({}, null, tracker);
 
-    await cache.set(makeKey("CNOEXP", "k"), makeEntry(42, { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 }));
-    const result = await cache.get<number>(makeKey("CNOEXP", "k")) as CacheEntry<number>;
+    await cache.set(
+      makeKey("CNOEXP", "k"),
+      makeEntry(42, { liveUntilLedgerSeq: 1000, fetchedAtLedger: 900 })
+    );
+    const result = (await cache.get<number>(makeKey("CNOEXP", "k"))) as CacheEntry<number>;
     // expiresAt is an internal field that must not be on the public type
     expect(result.value).toBe(42);
     // TypeScript compile check: result is typed as CacheEntry<number>, which has no expiresAt
@@ -1261,11 +1370,11 @@ describe("ContractCache — CacheEntry public type", () => {
   });
 });
 
-
 describe("ContractCache — observability hook (issue #75)", () => {
   it("reports L1/L2 hits, misses, fetches, archived results and Redis errors", async () => {
     const events: import("../src/contractCache.js").CacheEvent[] = [];
-    const onCacheEvent = (event: import("../src/contractCache.js").CacheEvent) => events.push(event);
+    const onCacheEvent = (event: import("../src/contractCache.js").CacheEvent) =>
+      events.push(event);
     const tracker = new LedgerSequenceTracker(async () => 900);
     tracker.seed(900);
     const redis = new MockRedis();
@@ -1273,41 +1382,57 @@ describe("ContractCache — observability hook (issue #75)", () => {
     const key = makeKey("COBS", "balance");
     await writer.set(key, makeEntry("cached"));
     await writer.get(key);
-    expect(events.map(e => e.type)).toContain("l1-hit");
+    expect(events.map((e) => e.type)).toContain("l1-hit");
 
     events.length = 0;
     const reader = new ContractCache({ onCacheEvent }, redis as never, tracker);
     await reader.get(key);
-    expect(events.map(e => e.type)).toEqual(["l2-hit"]);
+    expect(events.map((e) => e.type)).toEqual(["l2-hit"]);
 
     events.length = 0;
     const misses = new ContractCache({ onCacheEvent }, null, tracker);
     await misses.getOrFetch(makeKey("COBS", "fresh"), async () => makeEntry("fresh"));
-    expect(events.map(e => e.type)).toEqual(["miss", "miss", "fetch"]);
+    expect(events.map((e) => e.type)).toEqual(["miss", "miss", "fetch"]);
 
     events.length = 0;
     const archived = new ContractCache({ onCacheEvent }, null, tracker);
     await archived.set(makeKey("COBS", "archived"), makeEntry("old", { liveUntilLedgerSeq: 0 }));
     await archived.get(makeKey("COBS", "archived"));
-    expect(events.map(e => e.type)).toContain("archived-result");
+    expect(events.map((e) => e.type)).toContain("archived-result");
 
     events.length = 0;
     const down = new MockRedis();
     down.setError(true);
-    await new ContractCache({ onCacheEvent }, down as never, tracker).get(makeKey("COBS", "redis-error"));
-    expect(events.map(e => e.type)).toEqual(["redis-error", "miss"]);
+    await new ContractCache({ onCacheEvent }, down as never, tracker).get(
+      makeKey("COBS", "redis-error")
+    );
+    expect(events.map((e) => e.type)).toEqual(["redis-error", "miss"]);
   });
 
   it("reports tracker errors and swallows exceptions thrown by the observer", async () => {
     const events: import("../src/contractCache.js").CacheEvent[] = [];
-    const tracker = new LedgerSequenceTracker(async () => { throw new Error("tracker unavailable"); });
-    const cache = new ContractCache({ onCacheEvent: event => { events.push(event); } }, null, tracker);
+    const tracker = new LedgerSequenceTracker(async () => {
+      throw new Error("tracker unavailable");
+    });
+    const cache = new ContractCache(
+      {
+        onCacheEvent: (event) => {
+          events.push(event);
+        },
+      },
+      null,
+      tracker
+    );
     const key = makeKey("COBS", "tracker");
     await cache.set(key, makeEntry("value"));
     await cache.get(key);
-    expect(events.map(e => e.type)).toContain("tracker-error");
+    expect(events.map((e) => e.type)).toContain("tracker-error");
 
-    const throwing = new ContractCache({ onCacheEvent: () => { throw new Error("observer failed"); } });
+    const throwing = new ContractCache({
+      onCacheEvent: () => {
+        throw new Error("observer failed");
+      },
+    });
     await expect(throwing.set(key, makeEntry("ok"))).resolves.toBeUndefined();
     await expect(throwing.get<string>(key)).resolves.toMatchObject({ value: "ok" });
   });
