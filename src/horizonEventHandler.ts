@@ -65,6 +65,7 @@ export interface HorizonEventPayload {
   /** Unix timestamp in seconds when the event was created */
   timestamp: number;
   /** Stellar event type */
+  // eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents -- StellarEventType documents the known values; string allows forward-compatible relay event types not yet in the union
   type: StellarEventType | string;
   /** Ledger sequence number this event occurred in */
   ledger?: number;
@@ -190,7 +191,9 @@ export class HorizonIdempotencyStore implements IdempotencyStore {
     this.maxEntries = options.maxEntries;
   }
 
-  has(eventId: string): boolean { return this.seen.has(eventId); }
+  has(eventId: string): boolean {
+    return this.seen.has(eventId);
+  }
 
   mark(eventId: string, ts: number): void {
     // Lazy TTL purge: at most once per second to bound overhead.
@@ -202,7 +205,7 @@ export class HorizonIdempotencyStore implements IdempotencyStore {
 
     // maxEntries eviction: drop the oldest (first-inserted) entry.
     if (this.maxEntries !== undefined && this.seen.size >= this.maxEntries) {
-      const oldest = this.seen.keys().next().value;
+      const oldest: string | undefined = this.seen.keys().next().value as string | undefined;
       if (oldest !== undefined) this.seen.delete(oldest);
     }
 
@@ -217,7 +220,9 @@ export class HorizonIdempotencyStore implements IdempotencyStore {
     }
   }
 
-  get size(): number { return this.seen.size; }
+  get size(): number {
+    return this.seen.size;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -268,13 +273,7 @@ export class RedisIdempotencyStore implements IdempotencyStore {
    * Uses SET NX EX to guarantee atomicity — no TOCTOU race between check and set.
    */
   async hasAndMark(eventId: string, ts: number): Promise<boolean> {
-    const result = await this.redis.set(
-      this.key(eventId),
-      String(ts),
-      "EX",
-      this.ttlSeconds,
-      "NX"
-    );
+    const result = await this.redis.set(this.key(eventId), String(ts), "EX", this.ttlSeconds, "NX");
     // SET NX returns null when the key already existed → duplicate
     return result === null;
   }
@@ -363,11 +362,17 @@ export class HorizonEventQueue {
     return true;
   }
 
-  dequeue(): HorizonEventPayload | undefined { return this.queue.shift(); }
+  dequeue(): HorizonEventPayload | undefined {
+    return this.queue.shift();
+  }
 
-  get length(): number { return this.queue.length; }
+  get length(): number {
+    return this.queue.length;
+  }
 
-  peek(): readonly HorizonEventPayload[] { return this.queue; }
+  peek(): readonly HorizonEventPayload[] {
+    return this.queue;
+  }
 
   /**
    * Whether the next enqueue would be refused: the queue is bounded, full, and
@@ -447,7 +452,7 @@ export function validateHorizonPayload(
     payload: {
       id: obj.id,
       timestamp: obj.timestamp,
-      type: obj.type as StellarEventType,
+      type: obj.type,
       ledger: typeof obj.ledger === "number" ? obj.ledger : undefined,
       data: obj.data as Record<string, unknown>,
     },
@@ -484,7 +489,7 @@ export function createHorizonEventHandler(
   if (typeof config.secret !== "string" || config.secret.trim() === "") {
     throw new TypeError(
       "HorizonEventHandlerConfig.secret must be a non-empty, non-whitespace-only string. " +
-      "Set HORIZON_WEBHOOK_SECRET to a random secret of at least 32 bytes."
+        "Set HORIZON_WEBHOOK_SECRET to a random secret of at least 32 bytes."
     );
   }
 
@@ -502,13 +507,18 @@ export function createHorizonEventHandler(
   return async (req, res): Promise<HorizonEventResult> => {
     // Reject oversized bodies before HMAC verification or UTF-8/JSON parsing.
     if (req.rawBody.length > maxBodyBytes) {
-      res.status(413).json({ error: "Payload Too Large", message: `Request body exceeds the ${maxBodyBytes}-byte limit` });
+      res
+        .status(413)
+        .json({
+          error: "Payload Too Large",
+          message: `Request body exceeds the ${maxBodyBytes}-byte limit`,
+        });
       return { accepted: false, reason: "body_too_large" };
     }
 
     // 1. Signature verification
     const sigHeader = req.headers["x-stellar-signature"] ?? req.headers["x-signature-sha256"];
-    const signature = Array.isArray(sigHeader) ? sigHeader[0] : sigHeader ?? "";
+    const signature = Array.isArray(sigHeader) ? sigHeader[0] : (sigHeader ?? "");
 
     if (!verifyHorizonSignature(config.secret, req.rawBody, signature)) {
       res.status(401).json({ error: "Unauthorized", message: "Invalid or missing signature" });
@@ -542,7 +552,9 @@ export function createHorizonEventHandler(
       return { accepted: false, reason: "replay_attack" };
     }
     if (age < -60) {
-      res.status(400).json({ error: "Bad Request", message: "Event timestamp too far in the future" });
+      res
+        .status(400)
+        .json({ error: "Bad Request", message: "Event timestamp too far in the future" });
       return { accepted: false, reason: "future_timestamp" };
     }
 
@@ -630,7 +642,10 @@ export class HorizonEventHandler {
     return new HorizonEventHandler(createHorizonEventHandler(config, idempotency, queue));
   }
 
-  middleware(): (req: HorizonEventRequest, res: HorizonEventResponse) => Promise<HorizonEventResult> {
+  middleware(): (
+    req: HorizonEventRequest,
+    res: HorizonEventResponse
+  ) => Promise<HorizonEventResult> {
     return this.handler;
   }
 }

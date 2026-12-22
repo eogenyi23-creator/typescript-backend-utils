@@ -75,7 +75,7 @@ function makeConfig(overrides?: Partial<WasmPipelineConfig>): WasmPipelineConfig
 async function createFakeWasm(name: string, size = 256): Promise<string> {
   const buf = Buffer.alloc(size);
   WASM_MAGIC.copy(buf, 0); // first 4 bytes are valid WASM magic
-  buf.writeUInt32LE(1, 4);  // WASM version = 1
+  buf.writeUInt32LE(1, 4); // WASM version = 1
   const path = join(SANDBOX, name);
   await writeFile(path, buf);
   return path;
@@ -121,8 +121,9 @@ describe("validateWasmPath", () => {
   });
 
   it("allows deeply nested paths within sandbox", () => {
-    expect(validateWasmPath(SANDBOX, "target/wasm32/release/contract.wasm"))
-      .toBe(resolve(SANDBOX, "target/wasm32/release/contract.wasm"));
+    expect(validateWasmPath(SANDBOX, "target/wasm32/release/contract.wasm")).toBe(
+      resolve(SANDBOX, "target/wasm32/release/contract.wasm")
+    );
   });
 
   it("rejects a sibling directory that shares a name prefix with the sandbox", () => {
@@ -276,7 +277,9 @@ describe("processWasm", () => {
       await createFakeWasm("manifest-test.wasm", 256);
       await processWasm("manifest-test.wasm", makeConfig());
       const files = await readdir(OUTPUT);
-      const manifests = files.filter((f) => f.startsWith("manifest-test.wasm") && f.endsWith(".manifest.json"));
+      const manifests = files.filter(
+        (f) => f.startsWith("manifest-test.wasm") && f.endsWith(".manifest.json")
+      );
       expect(manifests.length).toBeGreaterThan(0);
       const content = JSON.parse(await readFile(join(OUTPUT, manifests[0]), "utf8"));
       expect(content.sha256).toHaveLength(64);
@@ -340,7 +343,11 @@ describe("WasmPipeline class", () => {
     });
 
     it("passes when requireSorobanSections=true and all three sections are present", async () => {
-      const sorobanWasm = buildWasmModule(["contractspecv0", "contractenvmetav0", "contractmetav0"]);
+      const sorobanWasm = buildWasmModule([
+        "contractspecv0",
+        "contractenvmetav0",
+        "contractmetav0",
+      ]);
       const sorobanPath = join(SANDBOX, "soroban-full.wasm");
       await writeFile(sorobanPath, sorobanWasm);
       const pipeline = new WasmPipeline({ sandboxDir: SANDBOX, requireSorobanSections: true });
@@ -402,7 +409,9 @@ describe("parseWasmSections", () => {
       // Header + section id byte + truncated LEB128 (high bit set, no terminator).
       const buf = Buffer.from([...WASM_MAGIC, ...WASM_VERSION, 0x01, 0x80 /* truncated LEB128 */]);
       let result!: ReturnType<typeof parseWasmSections>;
-      expect(() => { result = parseWasmSections(buf); }).not.toThrow();
+      expect(() => {
+        result = parseWasmSections(buf);
+      }).not.toThrow();
       expect(result.warnings.some((w) => /truncated|malformed/i.test(w))).toBe(true);
     });
   });
@@ -412,7 +421,9 @@ describe("parseWasmSections", () => {
       // Header + section id 0 + LEB128 size 0xFF (255 bytes) + empty buffer.
       const buf = Buffer.from([...WASM_MAGIC, ...WASM_VERSION, 0x00, 0xff, 0x00]);
       let result!: ReturnType<typeof parseWasmSections>;
-      expect(() => { result = parseWasmSections(buf); }).not.toThrow();
+      expect(() => {
+        result = parseWasmSections(buf);
+      }).not.toThrow();
       expect(result.warnings.some((w) => /size|remain/i.test(w))).toBe(true);
     });
   });
@@ -448,7 +459,9 @@ describe("parseWasmSections", () => {
       const hugeLEB = [0xff, 0xff, 0xff, 0xff, 0x07];
       const buf = Buffer.from([...WASM_MAGIC, ...WASM_VERSION, 0x00, ...hugeLEB]);
       let result!: ReturnType<typeof parseWasmSections>;
-      expect(() => { result = parseWasmSections(buf); }).not.toThrow();
+      expect(() => {
+        result = parseWasmSections(buf);
+      }).not.toThrow();
       expect(result.warnings.length).toBeGreaterThan(0);
     });
   });
@@ -473,7 +486,11 @@ describe("parseWasmSections", () => {
 
   describe("processWasm section fields", () => {
     it("populates hasContractSpec, hasContractEnvMeta, hasContractMeta in the manifest", async () => {
-      const sorobanWasm = buildWasmModule(["contractspecv0", "contractenvmetav0", "contractmetav0"]);
+      const sorobanWasm = buildWasmModule([
+        "contractspecv0",
+        "contractenvmetav0",
+        "contractmetav0",
+      ]);
       const sorobanPath = join(SANDBOX, "soroban-manifest.wasm");
       await writeFile(sorobanPath, sorobanWasm);
       const manifest = await processWasm("soroban-manifest.wasm", makeConfig());
@@ -526,23 +543,33 @@ describe("parseWasmSections", () => {
 describe("processWasm — chunkSize validation", () => {
   it("throws TypeError for chunkSize: 0", async () => {
     await createFakeWasm("chunk-zero.wasm");
-    await expect(processWasm("chunk-zero.wasm", makeConfig({ chunkSize: 0 }))).rejects.toThrow(TypeError);
-    await expect(processWasm("chunk-zero.wasm", makeConfig({ chunkSize: 0 }))).rejects.toThrow(/chunkSize/);
+    await expect(processWasm("chunk-zero.wasm", makeConfig({ chunkSize: 0 }))).rejects.toThrow(
+      TypeError
+    );
+    await expect(processWasm("chunk-zero.wasm", makeConfig({ chunkSize: 0 }))).rejects.toThrow(
+      /chunkSize/
+    );
   });
 
   it("throws TypeError for chunkSize: -1", async () => {
     await createFakeWasm("chunk-neg.wasm");
-    await expect(processWasm("chunk-neg.wasm", makeConfig({ chunkSize: -1 }))).rejects.toThrow(TypeError);
+    await expect(processWasm("chunk-neg.wasm", makeConfig({ chunkSize: -1 }))).rejects.toThrow(
+      TypeError
+    );
   });
 
   it("throws TypeError for chunkSize: NaN", async () => {
     await createFakeWasm("chunk-nan.wasm");
-    await expect(processWasm("chunk-nan.wasm", makeConfig({ chunkSize: NaN }))).rejects.toThrow(TypeError);
+    await expect(processWasm("chunk-nan.wasm", makeConfig({ chunkSize: NaN }))).rejects.toThrow(
+      TypeError
+    );
   });
 
   it("throws TypeError for chunkSize: 1.5 (non-integer)", async () => {
     await createFakeWasm("chunk-float.wasm");
-    await expect(processWasm("chunk-float.wasm", makeConfig({ chunkSize: 1.5 }))).rejects.toThrow(TypeError);
+    await expect(processWasm("chunk-float.wasm", makeConfig({ chunkSize: 1.5 }))).rejects.toThrow(
+      TypeError
+    );
   });
 
   it("rejects pathological chunkSize values below 4096 bytes with a TypeError naming chunkSize", async () => {

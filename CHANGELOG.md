@@ -9,6 +9,44 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-30 — feat/84-eslint-prettier (issue #84: add ESLint and Prettier)
+
+#### Changes
+- **`eslint.config.js`** (new) — ESLint flat config using `@typescript-eslint/recommendedTypeChecked` and `eslint-config-prettier`. Applies to `src/` and `tests/`. Each rule has a one-line justification comment:
+  - `@typescript-eslint/no-floating-promises` (error) — catches unhandled promise chains
+  - `@typescript-eslint/no-misused-promises` (error in src, warn in tests) — catches promises passed where void/bool is expected
+  - `no-async-promise-executor` (error) — prevents silent swallowing of async throws in Promise constructors
+  - `prefer-promise-reject-errors` (error) — enforces rejecting with Error objects
+  - `eqeqeq` (error) — eliminates `==` type coercion bugs
+  - `@typescript-eslint/no-unused-vars` (error) — catches unused exports and imports; `_`-prefixed names allowed
+  - `@typescript-eslint/no-explicit-any` (warn only) — integration boundary reality
+- **`.prettierrc`** (new) — matches the dominant existing style: double quotes, `es5` trailing commas, 100-character print width, `lf` line endings.
+- **`.prettierignore`** (new) — excludes `dist/`, `node_modules/`, `package-lock.json`.
+- **`tsconfig.eslint.json`** (new) — TypeScript project context for type-aware ESLint rules; includes both `src/` and `tests/` (the main `tsconfig.json` only covers `src/`).
+- **`package.json`** — `lint` now runs `tsc --noEmit && eslint src/ tests/`. Added `typecheck` alias for `tsc --noEmit` only, `lint:fix` for auto-fix, and `format`/`format:check` for Prettier.
+- **Source files** — Prettier reformatted inconsistent quote styles, trailing commas, and blank-line conventions. Real ESLint findings fixed:
+  - `src/adapters/express.ts`: removed unused `HorizonEventResult` import
+  - `src/contractCache.ts`: added `{ cause: err }` to re-thrown `TypeError` in `serializeCacheValue` (preserves error chain); typed `Object.getPrototypeOf` result as `unknown`; typed LRU iterator result explicitly; wrapped Redis rejection `err` in `Error` to satisfy `prefer-promise-reject-errors`; removed unnecessary type assertions (auto-fixed)
+  - `src/horizonEventHandler.ts`: suppressed `no-redundant-type-constituents` on `StellarEventType | string` with inline reason (the union documents known values while string allows forward-compatible relay types); typed iterator result explicitly; removed unnecessary type assertions (auto-fixed)
+  - `src/transactionBatcher.ts`: refactored fallback branch to use an explicitly typed const instead of `as TransactionStatus`; removed unnecessary type assertions (auto-fixed)
+  - `tests/`: removed truly unused imports across test files; prefixed dead `glob` variable with `_`; suppressed `prefer-promise-reject-errors` on intentional non-Error rejection test with reason
+- **`CONTRIBUTING.md`** — updated the lint section to describe the new ESLint + Prettier setup.
+
+#### Violations left as warnings (not suppressed as errors)
+- `tests/adapters/expressHttpReceiver.test.ts`: `@typescript-eslint/no-misused-promises` on `createServer(async ...)` — the async callback is intentional for the test HTTP server; already a warning in test files.
+
+#### Verification
+```
+npm run lint             → tsc + eslint exit 0 (1 warning, 0 errors)
+npm run build            → exit 0
+npm test                 → 450 pass, 1 pre-existing contractCache#75 failure on main
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+```
+
+Closes #84
+
 ### 2026-12-21 — docs/85-coc-and-templates (issue #85: add CODE_OF_CONDUCT.md and GitHub issue/PR templates)
 
 #### Changes

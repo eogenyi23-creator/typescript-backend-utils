@@ -22,10 +22,7 @@
  * structural interfaces for the parts of Express touched here.
  */
 
-import type {
-  HorizonEventHandler,
-  HorizonEventResult,
-} from "../horizonEventHandler.js";
+import type { HorizonEventHandler } from "../horizonEventHandler.js";
 
 // ---------------------------------------------------------------------------
 // Minimal structural interfaces (no express dependency)
@@ -74,16 +71,14 @@ export function expressHorizonHandler(
     if (!Buffer.isBuffer(req.body)) {
       res.status(400).json({
         error: "Bad Request",
-        message: "Request body must be a Buffer. Mount express.raw({ type: '*/*' }) before this route.",
+        message:
+          "Request body must be a Buffer. Mount express.raw({ type: '*/*' }) before this route.",
       });
       return;
     }
 
     try {
-      await middleware(
-        { rawBody: req.body, headers: req.headers },
-        res
-      );
+      await middleware({ rawBody: req.body, headers: req.headers }, res);
     } catch (err) {
       next(err);
     }

@@ -2,7 +2,11 @@
  * Tests for the Soroban transaction batcher.
  */
 
-import { TransactionBatcher, TransactionBatcherConfig, TransactionTask, classifySendTransactionResponse } from "../src/transactionBatcher.js";
+import {
+  TransactionBatcher,
+  TransactionBatcherConfig,
+  TransactionTask,
+} from "../src/transactionBatcher.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -18,7 +22,11 @@ function resolveAfter<T>(value: T, delayMs = 0): TransactionTask<T> {
   return () => new Promise<T>((resolve) => setTimeout(() => resolve(value), delayMs));
 }
 
-function failThenResolve<T>(value: T, failTimes: number, msg = "txInsufficientFee"): TransactionTask<T> {
+function failThenResolve<T>(
+  value: T,
+  failTimes: number,
+  msg = "txInsufficientFee"
+): TransactionTask<T> {
   let calls = 0;
   return () => {
     calls++;
@@ -48,29 +56,33 @@ describe("TransactionBatcher", () => {
   describe("config validation", () => {
     // ---- batchSize ----
     it("throws TypeError for batchSize: 0", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: 0 }))
-        .toThrow(TypeError);
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: 0 })).toThrow(TypeError);
     });
     it("throws TypeError for batchSize: -1", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: -1 }))
-        .toThrow(/batchSize/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: -1 })).toThrow(
+        /batchSize/
+      );
     });
     it("throws TypeError for batchSize: NaN", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: NaN }))
-        .toThrow(/batchSize/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: NaN })).toThrow(
+        /batchSize/
+      );
     });
     it("throws TypeError for batchSize: Infinity", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: Infinity }))
-        .toThrow(/batchSize/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: Infinity })).toThrow(
+        /batchSize/
+      );
     });
     it("throws TypeError for batchSize: 1.5 (non-integer)", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: 1.5 }))
-        .toThrow(/batchSize/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: 1.5 })).toThrow(
+        /batchSize/
+      );
     });
     it("throws TypeError for batchSize: '5' (string)", () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: "5" as any }))
-        .toThrow(/batchSize/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: "5" as any })).toThrow(
+        /batchSize/
+      );
     });
     it("accepts batchSize: 1 (boundary)", () => {
       expect(() => new TransactionBatcher({ ...defaultConfig, batchSize: 1 })).not.toThrow();
@@ -78,24 +90,29 @@ describe("TransactionBatcher", () => {
 
     // ---- maxConcurrency ----
     it("throws TypeError for maxConcurrency: 0", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: 0 }))
-        .toThrow(/maxConcurrency/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: 0 })).toThrow(
+        /maxConcurrency/
+      );
     });
     it("throws TypeError for maxConcurrency: -1", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: -1 }))
-        .toThrow(/maxConcurrency/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: -1 })).toThrow(
+        /maxConcurrency/
+      );
     });
     it("throws TypeError for maxConcurrency: NaN", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: NaN }))
-        .toThrow(/maxConcurrency/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: NaN })).toThrow(
+        /maxConcurrency/
+      );
     });
     it("throws TypeError for maxConcurrency: Infinity", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: Infinity }))
-        .toThrow(/maxConcurrency/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: Infinity })).toThrow(
+        /maxConcurrency/
+      );
     });
     it("throws TypeError for maxConcurrency: 2.5 (non-integer)", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: 2.5 }))
-        .toThrow(/maxConcurrency/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: 2.5 })).toThrow(
+        /maxConcurrency/
+      );
     });
     it("accepts maxConcurrency: 1 (boundary)", () => {
       expect(() => new TransactionBatcher({ ...defaultConfig, maxConcurrency: 1 })).not.toThrow();
@@ -103,16 +120,19 @@ describe("TransactionBatcher", () => {
 
     // ---- retryInterval ----
     it("throws TypeError for retryInterval: -1", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: -1 }))
-        .toThrow(/retryInterval/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: -1 })).toThrow(
+        /retryInterval/
+      );
     });
     it("throws TypeError for retryInterval: NaN", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: NaN }))
-        .toThrow(/retryInterval/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: NaN })).toThrow(
+        /retryInterval/
+      );
     });
     it("throws TypeError for retryInterval: Infinity", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: Infinity }))
-        .toThrow(/retryInterval/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: Infinity })).toThrow(
+        /retryInterval/
+      );
     });
     it("accepts retryInterval: 0 (boundary)", () => {
       expect(() => new TransactionBatcher({ ...defaultConfig, retryInterval: 0 })).not.toThrow();
@@ -120,16 +140,19 @@ describe("TransactionBatcher", () => {
 
     // ---- maxRetries ----
     it("throws TypeError for maxRetries: -1", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: -1 }))
-        .toThrow(/maxRetries/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: -1 })).toThrow(
+        /maxRetries/
+      );
     });
     it("throws TypeError for maxRetries: NaN", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: NaN }))
-        .toThrow(/maxRetries/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: NaN })).toThrow(
+        /maxRetries/
+      );
     });
     it("throws TypeError for maxRetries: 1.5 (non-integer)", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: 1.5 }))
-        .toThrow(/maxRetries/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: 1.5 })).toThrow(
+        /maxRetries/
+      );
     });
     it("accepts maxRetries: 0 (boundary)", () => {
       expect(() => new TransactionBatcher({ ...defaultConfig, maxRetries: 0 })).not.toThrow();
@@ -137,37 +160,46 @@ describe("TransactionBatcher", () => {
 
     // ---- backoffMultiplier ----
     it("throws TypeError for backoffMultiplier: 0", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: 0 }))
-        .toThrow(/backoffMultiplier/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: 0 })).toThrow(
+        /backoffMultiplier/
+      );
     });
     it("throws TypeError for backoffMultiplier: 0.5", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: 0.5 }))
-        .toThrow(/backoffMultiplier/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: 0.5 })).toThrow(
+        /backoffMultiplier/
+      );
     });
     it("throws TypeError for backoffMultiplier: NaN", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: NaN }))
-        .toThrow(/backoffMultiplier/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: NaN })).toThrow(
+        /backoffMultiplier/
+      );
     });
     it("throws TypeError for backoffMultiplier: Infinity", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: Infinity }))
-        .toThrow(/backoffMultiplier/);
+      expect(
+        () => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: Infinity })
+      ).toThrow(/backoffMultiplier/);
     });
     it("accepts backoffMultiplier: 1 (boundary)", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: 1 })).not.toThrow();
+      expect(
+        () => new TransactionBatcher({ ...defaultConfig, backoffMultiplier: 1 })
+      ).not.toThrow();
     });
 
     // ---- maxJitter ----
     it("throws TypeError for maxJitter: -1", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: -1 }))
-        .toThrow(/maxJitter/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: -1 })).toThrow(
+        /maxJitter/
+      );
     });
     it("throws TypeError for maxJitter: NaN", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: NaN }))
-        .toThrow(/maxJitter/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: NaN })).toThrow(
+        /maxJitter/
+      );
     });
     it("throws TypeError for maxJitter: Infinity", () => {
-      expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: Infinity }))
-        .toThrow(/maxJitter/);
+      expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: Infinity })).toThrow(
+        /maxJitter/
+      );
     });
     it("accepts maxJitter: 0 (boundary)", () => {
       expect(() => new TransactionBatcher({ ...defaultConfig, maxJitter: 0 })).not.toThrow();
@@ -175,8 +207,9 @@ describe("TransactionBatcher", () => {
 
     // ---- README example config still works ----
     it("accepts the README example config (maxConcurrency:5, batchSize:10, retryInterval:1000)", () => {
-      expect(() => new TransactionBatcher({ maxConcurrency: 5, batchSize: 10, retryInterval: 1000 }))
-        .not.toThrow();
+      expect(
+        () => new TransactionBatcher({ maxConcurrency: 5, batchSize: 10, retryInterval: 1000 })
+      ).not.toThrow();
     });
   });
 
@@ -232,7 +265,11 @@ describe("TransactionBatcher", () => {
       let maxObserved = 0;
       const MAX = 3;
 
-      const batcher = new TransactionBatcher<void>({ maxConcurrency: MAX, batchSize: 10, retryInterval: 10 });
+      const batcher = new TransactionBatcher<void>({
+        maxConcurrency: MAX,
+        batchSize: 10,
+        retryInterval: 10,
+      });
       const tasks: TransactionTask<void>[] = Array.from({ length: 10 }, () => async () => {
         concurrent++;
         maxObserved = Math.max(maxObserved, concurrent);
@@ -245,7 +282,11 @@ describe("TransactionBatcher", () => {
     }, 15_000);
 
     it("processes all transactions even with low concurrency", async () => {
-      const batcher = new TransactionBatcher<number>({ maxConcurrency: 2, batchSize: 10, retryInterval: 10 });
+      const batcher = new TransactionBatcher<number>({
+        maxConcurrency: 2,
+        batchSize: 10,
+        retryInterval: 10,
+      });
       const tasks = Array.from({ length: 8 }, (_, i) => resolveAfter(i));
       const records = await batcher.run(tasks);
       expect(records.every((r) => r.status === "fulfilled")).toBe(true);
@@ -255,7 +296,11 @@ describe("TransactionBatcher", () => {
   describe("AbortSignal integration", () => {
     it("cancels pending transactions when signal is aborted", async () => {
       const controller = new AbortController();
-      const batcher = new TransactionBatcher<number>({ maxConcurrency: 1, batchSize: 10, retryInterval: 10 });
+      const batcher = new TransactionBatcher<number>({
+        maxConcurrency: 1,
+        batchSize: 10,
+        retryInterval: 10,
+      });
       let executed = 0;
       const tasks: TransactionTask<number>[] = Array.from({ length: 10 }, (_, i) => async () => {
         executed++;
@@ -313,7 +358,11 @@ describe("TransactionBatcher", () => {
     it("forwards AbortSignal to run()", async () => {
       const controller = new AbortController();
       controller.abort();
-      const batcher = new TransactionBatcher<string>({ maxConcurrency: 1, batchSize: 10, retryInterval: 10 });
+      const batcher = new TransactionBatcher<string>({
+        maxConcurrency: 1,
+        batchSize: 10,
+        retryInterval: 10,
+      });
       const tasks: TransactionTask<string>[] = [resolveAfter("x"), resolveAfter("y")];
       const { rejected } = await batcher.submitWithResults(tasks, controller.signal);
       // signal was already aborted — all tasks should be rejected
@@ -323,7 +372,13 @@ describe("TransactionBatcher", () => {
 
   describe("error edge cases", () => {
     it("wraps non-Error rejections in an Error object", async () => {
-      const batcher = new TransactionBatcher<string>({ maxConcurrency: 1, batchSize: 5, retryInterval: 10, maxRetries: 0 });
+      const batcher = new TransactionBatcher<string>({
+        maxConcurrency: 1,
+        batchSize: 5,
+        retryInterval: 10,
+        maxRetries: 0,
+      });
+      // eslint-disable-next-line prefer-promise-reject-errors, @typescript-eslint/prefer-promise-reject-errors -- intentionally testing rejection with a non-Error value
       const task: TransactionTask<string> = () => Promise.reject("plain string error");
       const [record] = await batcher.run([task]);
       expect(record.status).toBe("rejected");
@@ -356,7 +411,11 @@ describe("TransactionBatcher", () => {
     it("aborts before the first batch starts if signal is already aborted", async () => {
       const controller = new AbortController();
       controller.abort();
-      const batcher = new TransactionBatcher<string>({ maxConcurrency: 3, batchSize: 2, retryInterval: 10 });
+      const batcher = new TransactionBatcher<string>({
+        maxConcurrency: 3,
+        batchSize: 2,
+        retryInterval: 10,
+      });
       const tasks: TransactionTask<string>[] = Array.from({ length: 6 }, () => resolveAfter("x"));
       const records = await batcher.run(tasks, controller.signal);
       expect(records.every((r) => r.status === "rejected")).toBe(true);
@@ -371,7 +430,11 @@ describe("TransactionBatcher", () => {
       // A fake AbortSignal that counts addEventListener / removeEventListener calls.
       const fakeSignal = {
         aborted: false,
-        addEventListener(_type: string, _listener: EventListenerOrEventListenerObject, _opts?: unknown) {
+        addEventListener(
+          _type: string,
+          _listener: EventListenerOrEventListenerObject,
+          _opts?: unknown
+        ) {
           addCount++;
         },
         removeEventListener(_type: string, _listener: EventListenerOrEventListenerObject) {
@@ -535,13 +598,13 @@ describe("TransactionBatcher — calcBackoff cap after jitter", () => {
     const spy = jest
       .spyOn(global, "setTimeout")
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      .mockImplementation(((fn: any, ms?: number, ...args: unknown[]) => {
+      .mockImplementation((fn: any, ms?: number, ...args: unknown[]) => {
         if (typeof ms === "number" && ms > 0) {
           delays.push(ms);
-          return originalSetTimeout(fn, 0, ...args) as ReturnType<typeof setTimeout>;
+          return originalSetTimeout(fn, 0, ...args);
         }
-        return originalSetTimeout(fn, ms, ...args) as ReturnType<typeof setTimeout>;
-      }) as unknown as typeof global.setTimeout);
+        return originalSetTimeout(fn, ms, ...args);
+      });
     return { delays, restore: () => spy.mockRestore() };
   }
 
@@ -556,7 +619,7 @@ describe("TransactionBatcher — calcBackoff cap after jitter", () => {
       batchSize: 1,
       retryInterval: 1000,
       backoffMultiplier: 10, // exponential grows past the cap quickly
-      maxJitter: 5000,      // caller-supplied jitter far above the default 200 ms
+      maxJitter: 5000, // caller-supplied jitter far above the default 200 ms
       maxRetries: 3,
       jitterMode: "additive",
     });
@@ -776,7 +839,12 @@ describe("TransactionBatcher — pool scheduling mode (issue #48)", () => {
       mode: "pool",
     });
     const records = await drive(batcher.run(tasks));
-    expect(records.map((r) => r.status)).toEqual(["fulfilled", "fulfilled", "fulfilled", "fulfilled"]);
+    expect(records.map((r) => r.status)).toEqual([
+      "fulfilled",
+      "fulfilled",
+      "fulfilled",
+      "fulfilled",
+    ]);
     expect(records.map((r) => r.result)).toEqual([0, 1, 2, 3]);
   });
 
@@ -831,18 +899,19 @@ describe("TransactionBatcher — pool scheduling mode (issue #48)", () => {
   });
 
   it("rejects an invalid mode string with a TypeError naming mode", () => {
-    expect(() =>
-      new TransactionBatcher<number>({
-        maxConcurrency: 2,
-        batchSize: 2,
-        retryInterval: 1,
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        mode: "greedy" as any,
-      })
+    expect(
+      () =>
+        new TransactionBatcher<number>({
+          maxConcurrency: 2,
+          batchSize: 2,
+          retryInterval: 1,
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          mode: "greedy" as any,
+        })
     ).toThrow(/mode/);
   });
 
-  it("accepts mode: \"batch\" explicitly and keeps current grouped behaviour", async () => {
+  it('accepts mode: "batch" explicitly and keeps current grouped behaviour', async () => {
     jest.useFakeTimers();
     const { tasks, trace } = makeTimedTasks([100, 100, 100, 100]);
     const batcher = new TransactionBatcher<number>({
