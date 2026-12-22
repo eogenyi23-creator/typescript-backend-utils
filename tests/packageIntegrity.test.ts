@@ -157,3 +157,41 @@ describe('dist/ source maps and declaration maps (issue #81)', () => {
     expect(tsconfig.compilerOptions?.['declarationMap']).toBe(true);
   });
 });
+
+// ---------------------------------------------------------------------------
+// engines field — issue #80
+// ---------------------------------------------------------------------------
+
+describe('package.json engines field (issue #80)', () => {
+  const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as {
+    engines?: Record<string, string>;
+    main?: string;
+    types?: string;
+    exports?: Record<string, unknown>;
+  };
+
+  it('declares engines.node >= 20', () => {
+    expect(pkg.engines).toBeDefined();
+    expect(pkg.engines!['node']).toMatch(/^>=20/);
+  });
+
+  it('exports map has a "." entry that covers types, import, and default', () => {
+    expect(pkg.exports).toBeDefined();
+    const root_ = pkg.exports!['.'] as Record<string, string> | undefined;
+    expect(root_).toBeDefined();
+    expect(root_!['types']).toMatch(/dist\/index\.d\.ts/);
+    expect(root_!['import']).toMatch(/dist\/index\.js/);
+  });
+
+  it('main and types are consistent with the exports map (node10 resolution fallback)', () => {
+    // main/types serve node10-resolution consumers that do not read exports maps.
+    // They must stay in sync with exports["."].import / exports["."].types.
+    // Removing them would break `attw --pack .` under node10.
+    // exports map entries use a leading "./" while main/types omit it; both point
+    // to the same file, so we normalise before comparing.
+    const normalize = (p: string) => p.replace(/^\.\//, '');
+    const exportsRoot = pkg.exports!['.'] as Record<string, string>;
+    expect(normalize(pkg.main!)).toBe(normalize(exportsRoot['import']));
+    expect(normalize(pkg.types!)).toBe(normalize(exportsRoot['types']));
+  });
+});
