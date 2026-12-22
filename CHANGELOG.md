@@ -9,6 +9,27 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-30 — feat/81-source-maps (issue #81: emit source maps and declaration maps)
+
+#### Changes
+- **`tsconfig.json`** — added `"sourceMap": true`. `"declarationMap": true` was already present. Both are now enabled, so `tsc` emits `.js.map` and `.d.ts.map` alongside every `.js` and `.d.ts` output in `dist/`. The map `sources` paths are relative (`../src/<file>.ts`), resolving correctly from `dist/` back to the TypeScript sources.
+- **`tests/packageIntegrity.test.ts`** — extended to cover issues #79, #80, and #81. Added `dist/ source maps and declaration maps (issue #81)` describe block: every `.js` file has a sibling `.js.map`; every `.d.ts` file has a sibling `.d.ts.map`; each `.js.map` sources list points into `src/` with a `.ts` extension; and `tsconfig.json` has both `sourceMap` and `declarationMap` set to `true`.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+npm run check:publint    → suggestions only (repository URL style)
+npm run check:attw       → No problems found 🌟
+npm pack --dry-run       → .js.map and .d.ts.map files listed under dist/ ✓
+```
+
+Closes #81
+
 ### 2026-12-21 — docs/85-coc-and-templates (issue #85: add CODE_OF_CONDUCT.md and GitHub issue/PR templates)
 
 #### Changes
