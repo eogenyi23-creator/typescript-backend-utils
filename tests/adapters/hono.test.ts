@@ -34,8 +34,12 @@ class MockRedis {
 
     let allowed = 0;
     let retryAfter = 0;
-    if (tokens >= 1) { tokens -= 1; allowed = 1; }
-    else { retryAfter = Math.ceil((1 - tokens) / rate); }
+    if (tokens >= 1) {
+      tokens -= 1;
+      allowed = 1;
+    } else {
+      retryAfter = Math.ceil((1 - tokens) / rate);
+    }
 
     this.store.set(key, { tokens: String(tokens), last_refill: String(now) });
     return [allowed, Math.floor(tokens), retryAfter];
@@ -132,7 +136,9 @@ describe("honoRateLimiter", () => {
 
   it("propagates errors thrown by identify", async () => {
     const middleware = honoRateLimiter(limiter, {
-      identify: () => { throw new Error("identify failed"); },
+      identify: () => {
+        throw new Error("identify failed");
+      },
     });
     const ctx = new FakeHonoContext();
     await expect(middleware(ctx, makeNext(ctx))).rejects.toThrow("identify failed");

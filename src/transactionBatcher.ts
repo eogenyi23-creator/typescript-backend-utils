@@ -128,7 +128,11 @@ export type TransactionTask<T> = () => Promise<T>;
  * - `maxJitter`:        finite number ≥ 0
  * - `mode`:             "batch" or "pool" (validated after the numeric rules)
  */
-function validateConfig(config: Required<Omit<TransactionBatcherConfig, "shouldRetry" | "evaluate" | "jitterMode" | "mode">>): void {
+function validateConfig(
+  config: Required<
+    Omit<TransactionBatcherConfig, "shouldRetry" | "evaluate" | "jitterMode" | "mode">
+  >
+): void {
   function requireFiniteGte(field: string, value: number, min: number): void {
     if (!Number.isFinite(value) || value < min) {
       throw new TypeError(
@@ -218,7 +222,9 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
  * console.log(`${fulfilled.length} succeeded, ${rejected.length} failed`);
  */
 export class TransactionBatcher<T> {
-  private readonly config: Required<Omit<TransactionBatcherConfig<T>, "shouldRetry" | "evaluate">> & {
+  private readonly config: Required<
+    Omit<TransactionBatcherConfig<T>, "shouldRetry" | "evaluate">
+  > & {
     shouldRetry: (error: Error, attempt: number) => boolean;
     evaluate: (result: T) => "success" | "retry" | "fail";
     jitterMode: "additive" | "full";
@@ -239,7 +245,13 @@ export class TransactionBatcher<T> {
       evaluate: () => "success",
       ...config,
     };
-    const { shouldRetry: _sr, evaluate: _ev, jitterMode: _jm, mode: _mode, ...validatable } = this.config;
+    const {
+      shouldRetry: _sr,
+      evaluate: _ev,
+      jitterMode: _jm,
+      mode: _mode,
+      ...validatable
+    } = this.config;
     validateConfig(validatable);
     if (this.config.mode !== "batch" && this.config.mode !== "pool") {
       throw new TypeError(
@@ -279,7 +291,7 @@ export class TransactionBatcher<T> {
             const rec = this.liveRecords.get(taskPairs[j].id);
             if (rec?.status === "pending") {
               rec.status = "rejected";
-              rec.error = new DOMException("Aborted", "AbortError") as Error;
+              rec.error = new DOMException("Aborted", "AbortError");
             }
           }
           break;
@@ -291,7 +303,15 @@ export class TransactionBatcher<T> {
 
     const results = ids.map((id) => {
       const rec = this.liveRecords.get(id);
-      if (!rec) return { id, status: "rejected" as TransactionStatus, attempts: 0, error: new Error("Unknown task") };
+      if (!rec) {
+        const fallback: TransactionRecord<T> = {
+          id,
+          status: "rejected",
+          attempts: 0,
+          error: new Error("Unknown task"),
+        };
+        return fallback;
+      }
       return { ...rec };
     });
 
@@ -348,7 +368,7 @@ export class TransactionBatcher<T> {
         const rec = this.liveRecords.get(id);
         if (rec?.status === "pending") {
           rec.status = "rejected";
-          rec.error = new DOMException("Aborted", "AbortError") as Error;
+          rec.error = new DOMException("Aborted", "AbortError");
         }
         continue;
       }
@@ -374,7 +394,7 @@ export class TransactionBatcher<T> {
         const rec = this.liveRecords.get(id);
         if (rec?.status === "pending") {
           rec.status = "rejected";
-          rec.error = new DOMException("Aborted", "AbortError") as Error;
+          rec.error = new DOMException("Aborted", "AbortError");
         }
         continue;
       }
@@ -397,12 +417,20 @@ export class TransactionBatcher<T> {
     const record = this.liveRecords.get(id);
     if (!record) return;
 
-    const { maxRetries, retryInterval, backoffMultiplier, maxJitter, jitterMode, shouldRetry, evaluate } = this.config;
+    const {
+      maxRetries,
+      retryInterval,
+      backoffMultiplier,
+      maxJitter,
+      jitterMode,
+      shouldRetry,
+      evaluate,
+    } = this.config;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       if (signal?.aborted) {
         record.status = "rejected";
-        record.error = new DOMException("Aborted", "AbortError") as Error;
+        record.error = new DOMException("Aborted", "AbortError");
         return;
       }
 
@@ -419,17 +447,15 @@ export class TransactionBatcher<T> {
         }
         if (verdict === "fail") {
           record.status = "rejected";
-          record.error = Object.assign(
-            new Error("Task evaluate() returned 'fail'"),
-            { cause: result }
-          );
+          record.error = Object.assign(new Error("Task evaluate() returned 'fail'"), {
+            cause: result,
+          });
           return;
         }
         // verdict === "retry": fall through to backoff logic below
-        const retryErr = Object.assign(
-          new Error("Task evaluate() returned 'retry'"),
-          { cause: result }
-        );
+        const retryErr = Object.assign(new Error("Task evaluate() returned 'retry'"), {
+          cause: result,
+        });
         if (attempt === maxRetries) {
           record.status = "rejected";
           record.error = retryErr;
@@ -440,7 +466,7 @@ export class TransactionBatcher<T> {
           await sleep(backoffMs, signal);
         } catch {
           record.status = "rejected";
-          record.error = new DOMException("Aborted", "AbortError") as Error;
+          record.error = new DOMException("Aborted", "AbortError");
           return;
         }
       } catch (err) {
@@ -450,12 +476,18 @@ export class TransactionBatcher<T> {
           record.error = error;
           return;
         }
-        const backoffMs = calcBackoff(attempt, retryInterval, backoffMultiplier, maxJitter, jitterMode);
+        const backoffMs = calcBackoff(
+          attempt,
+          retryInterval,
+          backoffMultiplier,
+          maxJitter,
+          jitterMode
+        );
         try {
           await sleep(backoffMs, signal);
         } catch {
           record.status = "rejected";
-          record.error = new DOMException("Aborted", "AbortError") as Error;
+          record.error = new DOMException("Aborted", "AbortError");
           return;
         }
       }
@@ -478,7 +510,9 @@ export class TransactionBatcher<T> {
     return { pending, fulfilled, rejected };
   }
 
-  get size(): number { return this.liveRecords.size; }
+  get size(): number {
+    return this.liveRecords.size;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -508,9 +542,9 @@ export class TransactionBatcher<T> {
  *   evaluate: classifySendTransactionResponse,
  * });
  */
-export function classifySendTransactionResponse(
-  response: { status: string }
-): "success" | "retry" | "fail" {
+export function classifySendTransactionResponse(response: {
+  status: string;
+}): "success" | "retry" | "fail" {
   switch (response.status) {
     case "PENDING":
     case "DUPLICATE":

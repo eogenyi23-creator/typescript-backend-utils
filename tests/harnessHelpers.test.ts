@@ -30,7 +30,6 @@ import {
   deriveBucketKey,
   resolveMaxTokens,
   FAIL_OPEN_MARKER,
-  type CheckResult,
   type SummaryRow,
 } from "../testnet/helpers.js";
 
@@ -50,9 +49,7 @@ describe("buildSummaryTable", () => {
   });
 
   it("maps a skipped result to verdict SKIPPED (reason)", () => {
-    const rows = buildSummaryTable([
-      { id: "D", skipped: true, reason: "REDIS_URL not set" },
-    ]);
+    const rows = buildSummaryTable([{ id: "D", skipped: true, reason: "REDIS_URL not set" }]);
     expect(rows[0].verdict).toBe("SKIPPED (REDIS_URL not set)");
   });
 
@@ -570,7 +567,9 @@ describe("scanForFailOpen", () => {
   });
 
   it("returns failedOpen=true when a message contains the marker", () => {
-    const result = scanForFailOpen([`[RpcRateLimiter:endpoint] Redis error, ${FAIL_OPEN_MARKER}: TypeError`]);
+    const result = scanForFailOpen([
+      `[RpcRateLimiter:endpoint] Redis error, ${FAIL_OPEN_MARKER}: TypeError`,
+    ]);
     expect(result.failedOpen).toBe(true);
     expect(result.firstMessage).toContain(FAIL_OPEN_MARKER);
   });

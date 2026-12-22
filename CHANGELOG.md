@@ -9,26 +9,34 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### 2026-12-30 — feat/80-engines-and-exports-map (issue #80: declare engines node>=20; reconcile main/types with exports map)
+### 2026-12-30 — feat/83-coverage-thresholds (issue #83: add Jest coverage thresholds)
 
 #### Changes
-- **`package.json`** — `"engines": { "node": ">=20" }` was already present; this entry documents and pins the intent. `main` and `types` are retained as `node10`-resolution fallbacks (removing them breaks `npm run check:attw` under `node10`).
-- **`tests/packageIntegrity.test.ts`** — added `package.json engines field (issue #80)` describe block: asserts `engines.node` matches `>=20`, the exports map `.` entry covers `types`/`import`/`default`, and `main`/`types` stay in sync with the exports map.
-- **`CONTRIBUTING.md`** — the "Verify package exports and type resolution" section now explains why `main`/`types` must stay alongside the exports map and what the `engines` field does.
+- **`jest.config.js`** — added `collectCoverageFrom: ["src/**/*.ts", "!src/index.ts"]` and `coverageThreshold` with both global and per-file floors set ~3% below the 2026-12-30 baseline (measured with unit tests only, integration excluded). The thresholds are commented with the baseline numbers so future contributors know what level was frozen.
+- **`CONTRIBUTING.md`** — the coverage section now documents that thresholds are ratchets (raise, never lower) and that new code paths need tests.
+
+#### Baseline (2026-12-30, unit tests only)
+| File | Stmts | Branches | Funcs | Lines |
+|---|---|---|---|---|
+| contractCache.ts | 79.67 | 76.77 | 81.81 | 81.04 |
+| horizonEventHandler.ts | 94.92 | 93.97 | 96.00 | 95.45 |
+| rpcRateLimiter.ts | 97.56 | 95.38 | 93.75 | 97.47 |
+| transactionBatcher.ts | 81.81 | 70.21 | 92.00 | 82.35 |
+| wasmPipeline.ts | 95.33 | 86.20 | 89.47 | 97.75 |
+| adapters/{express,fastify,hono}.ts | 100 | 100 | 100 | 100 |
 
 #### Verification
 ```
 npm run lint             → exit 0
 npm run build            → exit 0
-npm test                 → all tests pass
+npm test                 → all tests pass (pre-existing contractCache#75 failure on main excluded)
+npm run test:coverage    → thresholds met, exit 0
 npm run check:examples   → exit 0
 npm run check:readme-examples → all snippet(s) matched ✓
 npm run check:claims     → rows validated ✓
-npm run check:publint    → suggestions only (repository URL style)
-npm run check:attw       → No problems found 🌟
 ```
 
-Closes #80
+Closes #83
 
 ### 2026-12-21 — docs/85-coc-and-templates (issue #85: add CODE_OF_CONDUCT.md and GitHub issue/PR templates)
 

@@ -118,10 +118,7 @@ export interface CacheEntry<T> {
 }
 
 /** Discriminated result from getOrFetch */
-export type CacheResult<T> =
-  | CacheEntry<T>
-  | ArchivedEntryResult
-  | NotFoundResult;
+export type CacheResult<T> = CacheEntry<T> | ArchivedEntryResult | NotFoundResult;
 
 /** Composite key for a Soroban contract state entry */
 export interface ContractStateKey {
@@ -251,10 +248,7 @@ export class LedgerSequenceTracker {
   private readonly fetchSequence: () => Promise<number>;
   private inflight: Promise<number> | null = null;
 
-  constructor(
-    fetchSequence: () => Promise<number>,
-    options: { pollIntervalMs?: number } = {}
-  ) {
+  constructor(fetchSequence: () => Promise<number>, options: { pollIntervalMs?: number } = {}) {
     this.fetchSequence = fetchSequence;
     this.pollIntervalMs = options.pollIntervalMs ?? 4_000;
   }
@@ -265,10 +259,7 @@ export class LedgerSequenceTracker {
    */
   async current(): Promise<number> {
     const now = Date.now();
-    if (
-      this.cachedSequence !== null &&
-      now - this.lastFetchedAt < this.pollIntervalMs
-    ) {
+    if (this.cachedSequence !== null && now - this.lastFetchedAt < this.pollIntervalMs) {
       return this.cachedSequence;
     }
 
@@ -282,7 +273,7 @@ export class LedgerSequenceTracker {
           this.cachedSequence = seq;
           this.lastFetchedAt = Date.now();
         }
-        return this.cachedSequence!;
+        return this.cachedSequence;
       })
       .finally(() => {
         this.inflight = null;
@@ -377,10 +368,10 @@ function cacheReviver(_key: string, value: unknown): unknown {
       return BigInt(obj["$bigint"]);
     }
     if (typeof obj["$uint8array"] === "string") {
-      return new Uint8Array(Buffer.from(obj["$uint8array"] as string, "base64"));
+      return new Uint8Array(Buffer.from(obj["$uint8array"], "base64"));
     }
     if (typeof obj["$date"] === "string") {
-      return new Date(obj["$date"] as string);
+      return new Date(obj["$date"]);
     }
   }
   return value;
@@ -403,7 +394,8 @@ export function serializeCacheValue(value: unknown, cacheKey: string): string {
     throw new TypeError(
       `ContractCache: cannot serialise value for key "${cacheKey}": ${
         err instanceof Error ? err.message : String(err)
-      }`
+      }`,
+      { cause: err }
     );
   }
 }
@@ -432,11 +424,11 @@ function checkSerializable(value: unknown, cacheKey: string, seen = new Set<unkn
     if (value instanceof Date) return;
 
     // Reject class instances (objects whose prototype is not Object.prototype or null).
-    const proto = Object.getPrototypeOf(value);
+    const proto: unknown = Object.getPrototypeOf(value);
     if (proto !== Object.prototype && proto !== null && !Array.isArray(value)) {
       throw new TypeError(
         `ContractCache: cannot serialise value for key "${cacheKey}": contains a class instance (${
-          (value as object).constructor?.name ?? "unknown"
+          (value).constructor?.name ?? "unknown"
         })`
       );
     }
@@ -523,7 +515,8 @@ export class LRUCache<T> {
   private readonly store: Map<string, T & { expiresAt: number }> = new Map();
 
   constructor(maxSize: number) {
-    if (!Number.isFinite(maxSize) || maxSize < 1) throw new RangeError("maxSize must be at least 1");
+    if (!Number.isFinite(maxSize) || maxSize < 1)
+      throw new RangeError("maxSize must be at least 1");
     this.maxSize = maxSize;
   }
 
@@ -538,21 +531,23 @@ export class LRUCache<T> {
     // Move to end (MRU)
     this.store.delete(key);
     this.store.set(key, entry);
-    return deepClone(entry) as T;
+    return deepClone(entry);
   }
 
   /** Writes/overwrites the entry and refreshes its recency; evicts the LRU entry at capacity. */
   set(key: string, value: T & { expiresAt: number }): void {
     if (this.store.has(key)) this.store.delete(key);
     if (this.store.size >= this.maxSize) {
-      const lruKey = this.store.keys().next().value;
+      const lruKey: string | undefined = this.store.keys().next().value as string | undefined;
       if (lruKey !== undefined) this.store.delete(lruKey);
     }
     this.store.set(key, value);
   }
 
   /** Removes the entry. Removal never refreshes recency. */
-  delete(key: string): void { this.store.delete(key); }
+  delete(key: string): void {
+    this.store.delete(key);
+  }
 
   /**
    * Probes for the entry and refreshes its recency, exactly like `get()`.
@@ -562,7 +557,10 @@ export class LRUCache<T> {
   has(key: string): boolean {
     const entry = this.store.get(key);
     if (!entry) return false;
-    if (Date.now() > entry.expiresAt) { this.store.delete(key); return false; }
+    if (Date.now() > entry.expiresAt) {
+      this.store.delete(key);
+      return false;
+    }
     // Move to end (MRU) — same touch semantics as get()
     this.store.delete(key);
     this.store.set(key, entry);
@@ -577,12 +575,19 @@ export class LRUCache<T> {
   peek(key: string): T | undefined {
     const entry = this.store.get(key);
     if (!entry) return undefined;
-    if (Date.now() > entry.expiresAt) { this.store.delete(key); return undefined; }
-    return deepClone(entry) as T;
+    if (Date.now() > entry.expiresAt) {
+      this.store.delete(key);
+      return undefined;
+    }
+    return deepClone(entry);
   }
 
-  get size(): number { return this.store.size; }
-  clear(): void { this.store.clear(); }
+  get size(): number {
+    return this.store.size;
+  }
+  clear(): void {
+    this.store.clear();
+  }
 
   /**
    * Deletes all entries whose key starts with `prefix` and returns the number
@@ -741,7 +746,11 @@ export class ContractCache {
   }
 
   private _emitCacheEvent(event: CacheEvent): void {
-    try { this.onCacheEvent?.(event); } catch { /* Observability must not affect cache behaviour. */ }
+    try {
+      this.onCacheEvent?.(event);
+    } catch {
+      /* Observability must not affect cache behaviour. */
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -757,7 +766,8 @@ export class ContractCache {
    *   - `"unknown"` — no ledger tracker, fall back to wall-clock TTL
    */
   private async _checkLiveness(
-    entry: StoredEntry<unknown>, cacheKey: string
+    entry: StoredEntry<unknown>,
+    cacheKey: string
   ): Promise<"live" | "archived" | "expired" | "unknown"> {
     if (!this.ledgerTracker) return "unknown";
 
@@ -770,10 +780,7 @@ export class ContractCache {
       return "unknown";
     }
 
-    if (
-      entry.liveUntilLedgerSeq === 0 ||
-      currentLedger > entry.liveUntilLedgerSeq
-    ) {
+    if (entry.liveUntilLedgerSeq === 0 || currentLedger > entry.liveUntilLedgerSeq) {
       return entry.durability === "persistent" ? "archived" : "expired";
     }
 
@@ -787,14 +794,10 @@ export class ContractCache {
    * Returns 0 when the entry is already at or past expiry — callers must not
    * cache a 0-TTL entry.
    */
-  private _toWallClockTtl(
-    liveUntilLedgerSeq: number,
-    fetchedAtLedger: number
-  ): number {
+  private _toWallClockTtl(liveUntilLedgerSeq: number, fetchedAtLedger: number): number {
     if (liveUntilLedgerSeq === 0) return 0;
 
-    const currentLedger =
-      this.ledgerTracker?.lastKnown ?? fetchedAtLedger;
+    const currentLedger = this.ledgerTracker?.lastKnown ?? fetchedAtLedger;
 
     const ledgersRemaining = Math.max(0, liveUntilLedgerSeq - currentLedger);
     if (ledgersRemaining === 0) return 0;
@@ -874,7 +877,9 @@ export class ContractCache {
           const liveness = await this._checkLiveness(stored, cacheKey);
           if (liveness === "archived") {
             this._emitCacheEvent({ type: "archived-result", key: cacheKey });
-            void this._redisWithTimeout(() => this.redis!.del(cacheKey)).catch((error: unknown) => this._emitCacheEvent({ type: "redis-error", key: cacheKey, error }));
+            void this._redisWithTimeout(() => this.redis!.del(cacheKey)).catch((error: unknown) =>
+              this._emitCacheEvent({ type: "redis-error", key: cacheKey, error })
+            );
             return {
               entryArchived: true,
               liveUntilLedgerSeq: stored.liveUntilLedgerSeq,
@@ -884,7 +889,9 @@ export class ContractCache {
             };
           }
           if (liveness === "expired") {
-            void this._redisWithTimeout(() => this.redis!.del(cacheKey)).catch((error: unknown) => this._emitCacheEvent({ type: "redis-error", key: cacheKey, error }));
+            void this._redisWithTimeout(() => this.redis!.del(cacheKey)).catch((error: unknown) =>
+              this._emitCacheEvent({ type: "redis-error", key: cacheKey, error })
+            );
             return undefined;
           }
           // Back-fill L1
@@ -927,10 +934,7 @@ export class ContractCache {
    */
   async set<T>(key: ContractStateKey, entry: SorobanEntryResult<T>): Promise<void> {
     const cacheKey = encodeContractKey(key, this.keyPrefix);
-    const wallClockTtl = this._toWallClockTtl(
-      entry.liveUntilLedgerSeq,
-      entry.fetchedAtLedger
-    );
+    const wallClockTtl = this._toWallClockTtl(entry.liveUntilLedgerSeq, entry.fetchedAtLedger);
 
     // For persistent entries with liveUntilLedgerSeq === 0, the RPC has
     // signalled the entry is already archived. Store it briefly so that a
@@ -983,7 +987,9 @@ export class ContractCache {
     if (this.redis) {
       try {
         await this._redisWithTimeout(() => this.redis!.del(cacheKey));
-      } catch (error) { this._emitCacheEvent({ type: "redis-error", key: cacheKey, error }); }
+      } catch (error) {
+        this._emitCacheEvent({ type: "redis-error", key: cacheKey, error });
+      }
     }
   }
 
@@ -1095,7 +1101,10 @@ export class ContractCache {
       // Handle not-found result from fetch
       if (entry === null) {
         if (this.notFoundTtl > 0) {
-          const marker: StoredMarker = { notFound: true, expiresAt: Date.now() + this.notFoundTtl * 1000 };
+          const marker: StoredMarker = {
+            notFound: true,
+            expiresAt: Date.now() + this.notFoundTtl * 1000,
+          };
           this.l1.set(cacheKey, marker);
           if (this.redis) {
             void this._redisWithTimeout(() =>
@@ -1110,8 +1119,7 @@ export class ContractCache {
       // using fetchedAtLedger as the reference ledger sequence (the ledger the
       // RPC returned this data at).
       const isNotLive =
-        entry.liveUntilLedgerSeq === 0 ||
-        entry.fetchedAtLedger > entry.liveUntilLedgerSeq;
+        entry.liveUntilLedgerSeq === 0 || entry.fetchedAtLedger > entry.liveUntilLedgerSeq;
 
       if (isNotLive && entry.durability === "persistent") {
         this._emitCacheEvent({ type: "archived-result", key: cacheKey });
@@ -1148,11 +1156,15 @@ export class ContractCache {
         liveUntilLedgerSeq: entry.liveUntilLedgerSeq,
         durability: entry.durability,
       } satisfies CacheEntry<T>;
-    }) as Promise<CacheResult<T>>;
+    });
   }
 
-  clearL1(): void { this.l1.clear(); }
-  get l1Size(): number { return this.l1.size; }
+  clearL1(): void {
+    this.l1.clear();
+  }
+  get l1Size(): number {
+    return this.l1.size;
+  }
 
   // ---------------------------------------------------------------------------
   // Private Redis helpers
@@ -1162,7 +1174,11 @@ export class ContractCache {
     return this._redisWithTimeout(() => this.redis!.get(key));
   }
 
-  private _redisSetWithTimeout(key: string, value: string, ttlSeconds: number): Promise<string | null> {
+  private _redisSetWithTimeout(
+    key: string,
+    value: string,
+    ttlSeconds: number
+  ): Promise<string | null> {
     return this._redisWithTimeout(() =>
       this.redis!.set(key, value, "EX", Math.max(1, Math.ceil(ttlSeconds)))
     );
@@ -1170,13 +1186,16 @@ export class ContractCache {
 
   private _redisWithTimeout<T>(fn: () => Promise<T>): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error("Redis timeout")),
-        this.redisTimeoutMs
-      );
+      const timer = setTimeout(() => reject(new Error("Redis timeout")), this.redisTimeoutMs);
       fn().then(
-        (value) => { clearTimeout(timer); resolve(value); },
-        (err: unknown)  => { clearTimeout(timer); reject(err); }
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (err: unknown) => {
+          clearTimeout(timer);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
       );
     });
   }

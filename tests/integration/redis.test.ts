@@ -47,9 +47,16 @@ class MockResponse implements RpcResponse {
   statusCode = 200;
   headers: Record<string, string | number> = {};
   body = "";
-  status(code: number): this { this.statusCode = code; return this; }
-  setHeader(name: string, value: string | number): void { this.headers[name] = value; }
-  end(body?: string): void { if (body) this.body = body; }
+  status(code: number): this {
+    this.statusCode = code;
+    return this;
+  }
+  setHeader(name: string, value: string | number): void {
+    this.headers[name] = value;
+  }
+  end(body?: string): void {
+    if (body) this.body = body;
+  }
 }
 
 function makeReq(ip = "127.0.0.1"): RpcRequest {
@@ -124,7 +131,10 @@ maybeDescribe("rpcRateLimiter — real Redis", () => {
 
   it("token bucket really limits under concurrent calls", async () => {
     const endpoint = uniqueEndpoint();
-    const mw = createRpcRateLimiter(endpoint, "public", redis, { maxTokens: 5, refillRate: 5 / 60 });
+    const mw = createRpcRateLimiter(endpoint, "public", redis, {
+      maxTokens: 5,
+      refillRate: 5 / 60,
+    });
 
     // Ten concurrent requests from the same IP against a 5-token bucket.
     const sharedIp = "192.0.2.1";
@@ -144,8 +154,14 @@ maybeDescribe("rpcRateLimiter — real Redis", () => {
 
   it("two limiter instances share one Redis bucket", async () => {
     const endpoint = uniqueEndpoint();
-    const mw1 = createRpcRateLimiter(endpoint, "public", redis, { maxTokens: 3, refillRate: 3 / 60 });
-    const mw2 = createRpcRateLimiter(endpoint, "public", redis, { maxTokens: 3, refillRate: 3 / 60 });
+    const mw1 = createRpcRateLimiter(endpoint, "public", redis, {
+      maxTokens: 3,
+      refillRate: 3 / 60,
+    });
+    const mw2 = createRpcRateLimiter(endpoint, "public", redis, {
+      maxTokens: 3,
+      refillRate: 3 / 60,
+    });
 
     const ip = "10.100.0.1";
     // Drain all 3 tokens via mw1
@@ -155,7 +171,9 @@ maybeDescribe("rpcRateLimiter — real Redis", () => {
     // 4th request via mw2 must be rate-limited (bucket is shared)
     const res = new MockResponse();
     let nextCalled = false;
-    await mw2(makeReq(ip), res, () => { nextCalled = true; });
+    await mw2(makeReq(ip), res, () => {
+      nextCalled = true;
+    });
     expect(nextCalled).toBe(false);
     expect(res.statusCode).toBe(429);
   });
@@ -183,12 +201,16 @@ maybeDescribe("rpcRateLimiter — real Redis", () => {
     // Use a dead client — never touches the shared redis client.
     const deadRedis = makeDeadRedis();
     const endpoint = uniqueEndpoint();
-    const mw = createRpcRateLimiter(endpoint, "public", deadRedis as unknown as Redis);
+    const mw = createRpcRateLimiter(endpoint, "public", deadRedis);
     const res = new MockResponse();
     let called = false;
 
     const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
-    await expect(mw(makeReq(), res, () => { called = true; })).resolves.not.toThrow();
+    await expect(
+      mw(makeReq(), res, () => {
+        called = true;
+      })
+    ).resolves.not.toThrow();
     consoleError.mockRestore();
 
     expect(called).toBe(true);
@@ -266,7 +288,7 @@ maybeDescribe("ContractCache — real Redis", () => {
     const deadTracker = new LedgerSequenceTracker(() => Promise.resolve(1000));
     const deadCache = new ContractCache(
       { maxSize: 100, avgLedgerCloseSecs: 5 },
-      deadRedis as unknown as Redis,
+      deadRedis,
       deadTracker
     );
 
@@ -293,7 +315,7 @@ maybeDescribe("ContractCache — real Redis", () => {
 
     const cache = new ContractCache(
       { maxSize: 100, redisTimeoutMs: 100, avgLedgerCloseSecs: 5 },
-      deadRedis as unknown as Redis,
+      deadRedis,
       tracker
     );
     const key = uniqueKey("l1-fallback");
@@ -471,16 +493,30 @@ maybeDescribe("ContractCache — invalidateContract real Redis", () => {
     // Write 1,000 keys for A and 10 keys for B
     const writes: Promise<void>[] = [];
     for (let i = 0; i < 1000; i++) {
-      writes.push(cache.set(
-        { contractId: contractA, storageKey: `k${i}` },
-        { value: `v${i}`, liveUntilLedgerSeq: 1_000_000, durability: "persistent", fetchedAtLedger: 900 }
-      ));
+      writes.push(
+        cache.set(
+          { contractId: contractA, storageKey: `k${i}` },
+          {
+            value: `v${i}`,
+            liveUntilLedgerSeq: 1_000_000,
+            durability: "persistent",
+            fetchedAtLedger: 900,
+          }
+        )
+      );
     }
     for (let i = 0; i < 10; i++) {
-      writes.push(cache.set(
-        { contractId: contractB, storageKey: `k${i}` },
-        { value: `v${i}`, liveUntilLedgerSeq: 1_000_000, durability: "persistent", fetchedAtLedger: 900 }
-      ));
+      writes.push(
+        cache.set(
+          { contractId: contractB, storageKey: `k${i}` },
+          {
+            value: `v${i}`,
+            liveUntilLedgerSeq: 1_000_000,
+            durability: "persistent",
+            fetchedAtLedger: 900,
+          }
+        )
+      );
     }
     await Promise.all(writes);
 
