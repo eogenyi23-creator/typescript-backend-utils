@@ -9,6 +9,27 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-30 — feat/80-engines-and-exports-map (issue #80: declare engines node>=20; reconcile main/types with exports map)
+
+#### Changes
+- **`package.json`** — `"engines": { "node": ">=20" }` was already present; this entry documents and pins the intent. `main` and `types` are retained as `node10`-resolution fallbacks (removing them breaks `npm run check:attw` under `node10`).
+- **`tests/packageIntegrity.test.ts`** — added `package.json engines field (issue #80)` describe block: asserts `engines.node` matches `>=20`, the exports map `.` entry covers `types`/`import`/`default`, and `main`/`types` stay in sync with the exports map.
+- **`CONTRIBUTING.md`** — the "Verify package exports and type resolution" section now explains why `main`/`types` must stay alongside the exports map and what the `engines` field does.
+
+#### Verification
+```
+npm run lint             → exit 0
+npm run build            → exit 0
+npm test                 → all tests pass
+npm run check:examples   → exit 0
+npm run check:readme-examples → all snippet(s) matched ✓
+npm run check:claims     → rows validated ✓
+npm run check:publint    → suggestions only (repository URL style)
+npm run check:attw       → No problems found 🌟
+```
+
+Closes #80
+
 ### 2026-12-21 — docs/85-coc-and-templates (issue #85: add CODE_OF_CONDUCT.md and GitHub issue/PR templates)
 
 #### Changes

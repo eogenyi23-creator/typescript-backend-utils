@@ -118,6 +118,15 @@ TypeScript types resolve correctly under every supported module resolution mode
 deliberate: this package is ESM-only. `node16 from CJS` consumers will need a dynamic
 `import()` — there is no CommonJS build, by design.
 
+**`main` and `types` fields:** these are kept alongside the exports map as a fallback for
+`node10` resolution mode (which does not read `exports`). They must stay in sync with
+`exports["."].import` and `exports["."].types` respectively. Do not remove them — `npm run
+check:attw` fails under `node10` without them.
+
+**`engines` field:** `package.json` declares `"engines": { "node": ">=20" }` to match the
+README and CI matrix. Install on an older Node version will warn (or fail with
+`engine-strict` set) rather than producing a silent runtime error.
+
 ---
 
 ## Architecture principles
