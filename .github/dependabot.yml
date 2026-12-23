@@ -1,0 +1,53 @@
+# Dependabot version updates (issue #82).
+#
+# Weekly, grouped PRs so dependency drift arrives as a handful of reviewable
+# PRs rather than one per package. No PR merges itself; every PR goes
+# through the normal CI and review. Security advisories are surfaced
+# separately by .github/workflows/audit.yml.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    # The peer dependencies (`@stellar/stellar-sdk`, `ioredis`) are what
+    # consumers inherit, so they get their own group and are never batched
+    # with tooling bumps. `versioning-strategy: increase` raises the pinned
+    # devDependency used for testing without widening the published peer range.
+    versioning-strategy: "increase"
+    groups:
+      runtime-peers:
+        patterns:
+          - "@stellar/stellar-sdk"
+          - "ioredis"
+      dev-tooling-minor-patch:
+        dependency-type: "development"
+        exclude-patterns:
+          - "@stellar/stellar-sdk"
+          - "ioredis"
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci(deps)"
+    # Workflows pin each action to a full commit SHA with the version in a
+    # trailing comment; Dependabot updates both together.
+    groups:
+      github-actions:
+        patterns:
+          - "*"

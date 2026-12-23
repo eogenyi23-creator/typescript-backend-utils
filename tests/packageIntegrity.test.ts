@@ -9,7 +9,7 @@
  * (issue #81).  These tests run without any external dependencies.
  */
 
-import { readFileSync, existsSync } from "fs";
+import { readFileSync, existsSync, readdirSync } from "fs";
 import { resolve } from "path";
 
 // Resolve the repository root relative to the tests/ directory.

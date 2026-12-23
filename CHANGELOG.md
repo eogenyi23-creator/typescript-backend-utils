@@ -9,6 +9,19 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 2026-12-23 — ci/82-dependabot-audit (issue #82: Dependabot, scheduled npm audit, SHA-pinned Actions)
+
+#### Changes
+- **`.github/dependabot.yml`** (new): weekly grouped updates for `npm` (a `runtime-peers` group for `@stellar/stellar-sdk` and `ioredis`, and a `dev-tooling-minor-patch` group for the rest of the dev tree) and for `github-actions` (one group). Nothing auto-merges.
+- **`.github/workflows/audit.yml`** (new): a weekly (Mon 06:00 UTC) and manually dispatchable audit, separate from CI. It runs `npm audit --omit=dev`, a consumer-side audit of the peer ranges, and `npm audit` over the full dev tree. It fails on scheduled and manual runs. On PRs that touch the manifests it reports without blocking (`continue-on-error`).
+- **`scripts/audit-runtime.mjs`** (new): resolves `dependencies` plus `peerDependencies` in a throwaway consumer project (`--package-lock-only --ignore-scripts`) and audits it. The repo installs its peers as devDependencies, so `npm audit --omit=dev` alone never sees them.
+- **`.github/workflows/ci.yml`, `publish.yml`**: every action is pinned to a full commit SHA with its version in a comment (`actions/checkout` v4.4.0, `actions/setup-node` v4.4.0, `actions/cache` v4.3.0, `dtolnay/rust-toolchain` stable).
+- **`CONTRIBUTING.md`**: a new "Dependency updates and audit" section documents the groups, the pinning rule, and the audit's failure mode.
+- **`tests/dependencyAutomation.test.ts`** (new): asserts the Dependabot ecosystems and groups, that every workflow `uses:` is SHA-pinned, the audit schedule and its non-blocking PR behaviour, and the consumer manifest the script audits.
+
+#### Note
+On the first local run (2026-12-23), the consumer-side audit already reports a high-severity `axios` advisory that the latest `@stellar/stellar-sdk` pulls in. This is the kind of finding the job exists to surface.
+
 ### 2026-12-30 — feat/83-coverage-thresholds (issue #83: add Jest coverage thresholds)
 
 #### Changes
