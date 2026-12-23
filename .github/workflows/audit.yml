@@ -1,0 +1,73 @@
+# Dependency audit (issue #82).
+#
+# Runs `npm audit` on a weekly schedule so an advisory against a runtime peer
+# (`@stellar/stellar-sdk`, `ioredis`) or the dev toolchain surfaces even when
+# nobody is pushing. It is deliberately separate from ci.yml:
+#
+#   - On the schedule and on manual dispatch, a finding fails the run (and
+#     GitHub emails the repository's watchers about the failed scheduled run).
+#   - On pull requests that touch package.json / package-lock.json the job
+#     still runs and reports, but `continue-on-error` keeps it from blocking
+#     the PR: a new upstream advisory should not gate unrelated contributions.
+#
+# See CONTRIBUTING.md -> "Dependency audit" for what to do when it goes red.
+
+name: Dependency audit
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  workflow_dispatch:
+  pull_request:
+    branches: [main, master]
+    paths:
+      - "package.json"
+      - "package-lock.json"
+      - "scripts/audit-runtime.mjs"
+      - ".github/workflows/audit.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    name: Audit runtime-facing dependencies
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20.x
+
+      # Production dependencies of this package itself (none today, but this
+      # catches any that are added later).
+      - name: npm audit --omit=dev
+        run: npm audit --omit=dev
+
+      # The peers are installed here as devDependencies for testing, so the
+      # step above cannot see them. Audit them as a consumer would get them:
+      # a fresh resolution of the published peer ranges.
+      - name: Audit peer dependencies as a consumer resolves them
+        run: node scripts/audit-runtime.mjs
+
+  dev:
+    name: Audit full dependency tree (dev included)
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20.x
+
+      - name: npm audit
+        run: npm audit

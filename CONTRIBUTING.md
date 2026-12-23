@@ -178,6 +178,45 @@ Every issue should include codebase evidence (`file + symbol`), expected vs actu
 
 ---
 
+## Dependency updates and audit
+
+### Dependabot
+
+[`.github/dependabot.yml`](.github/dependabot.yml) opens grouped update PRs every Monday (06:00 UTC):
+
+- **npm, `runtime-peers`**: `@stellar/stellar-sdk` and `ioredis`, the peers consumers inherit. They are never batched with tooling, so a peer bump is reviewed on its own.
+- **npm, `dev-tooling-minor-patch`**: minor and patch bumps of the other devDependencies in one PR. Major bumps still arrive one PR each.
+- **GitHub Actions, `github-actions`**: every action in one PR.
+
+Nothing auto-merges. Each PR goes through CI and review like any other.
+
+### Pinned Actions
+
+Every `uses:` in `.github/workflows/` pins a full 40-character commit SHA, with the version in a trailing comment (`actions/checkout@<sha> # v4.4.0`). Tags are mutable and a SHA is not. Dependabot updates the SHA and the comment together. If you add an action, pin it the same way. `tests/dependencyAutomation.test.ts` fails on a tag-only `uses:`.
+
+### Dependency audit
+
+[`.github/workflows/audit.yml`](.github/workflows/audit.yml) runs `npm audit` every Monday at 06:00 UTC. You can also run it by hand from the Actions tab (*Dependency audit → Run workflow*). It has two jobs:
+
+- **Audit runtime-facing dependencies** runs `npm audit --omit=dev`, then `node scripts/audit-runtime.mjs`. The peers are installed here as devDependencies, so the first command can't see them. The script resolves the published peer ranges the way a fresh consumer would and audits that tree.
+- **Audit full dependency tree** runs `npm audit` over everything, dev tooling included.
+
+**Failure mode:**
+
+- **Scheduled or manual run:** any advisory fails the job, and the run shows red on the Actions tab. GitHub emails the people who watch Actions for a failed scheduled run.
+- **Pull request that touches `package.json` / `package-lock.json`:** the jobs run and report, but `continue-on-error` keeps them from blocking the PR. A new upstream advisory shouldn't gate unrelated contributions. Read the job log before merging a dependency change.
+- **The job doesn't fix anything.** When it goes red, check whether a Dependabot PR already carries the fix. If none does, open an issue naming the advisory and the affected package. For a runtime peer, say whether the fix needs the peer range raised, since that is a consumer-visible change and goes in `CHANGELOG.md`.
+
+To reproduce locally:
+
+```bash
+npm audit --omit=dev
+node scripts/audit-runtime.mjs   # AUDIT_LEVEL=high to ignore lower severities
+npm audit
+```
+
+---
+
 ## Security vulnerabilities
 
 Do not report security vulnerabilities via public GitHub issues. See [SECURITY.md](SECURITY.md) for the reporting process.
